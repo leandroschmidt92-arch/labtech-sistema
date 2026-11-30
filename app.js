@@ -4404,13 +4404,13 @@ function renderCard(uid){
     const showTimer = (isRun || isPaus || isAg) && s.selb;
     const ccBadge = (totalDia >= metaDia) ? `<div class="cc-badge">${totalDia > metaDia ? '⚡ META SUPERADA' : '🏆 META ATINGIDA'}</div>` : '';
     card.innerHTML = `
+      ${ccBadge}
       <div class="cc-head">
         <div class="cc-name" title="${esc(u.name)}">${esc(u.name)}</div>
         ${selbTag ? `<div class="cc-selb" title="SELB em andamento">${esc(selbTag)}</div>` : ''}
         <div class="cc-exp ${statusClass}" title="Expectativa agora (${expectedMachines} de ${metaDia} no dia)">Exp. ${expectedMachines}/${metaDia}</div>
         <div class="cc-ag${agCount > 0 ? ' has' : ''}" title="Aguardando peça hoje (${agCount})">Ag.peça ${agCount}</div>
         <div class="cc-spacer"></div>
-        ${ccBadge}
         <div class="sdot ${isRun?'running':(isPaus||isAg)?'paused':''}"></div>
       </div>
       <div class="cc-steps${(totalDia + agCount) === 0 ? ' empty' : ''}">${stepsHtml || '<div class="cc-empty">Nenhum SELB finalizado ainda</div>'}</div>
