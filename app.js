@@ -2287,7 +2287,7 @@ function bootApp(){
         }
       });
 
-      if(prevRunning.length || prevOkToday.length){
+      if(prevRunning.length || prevOkToday.length || prevAgToday.some(isAguardandoOnCardToday)){
         if(currentUser) { buildCards(); updateSummary(); }
       }
     }).catch(()=>{});
@@ -2344,7 +2344,14 @@ function bootApp(){
           if(idx === -1){ history.push(rec); _addedAg = true; }
           else { history[idx] = { ...history[idx], ...rec }; _addedAg = true; }
         });
-        if(_addedAg && currentUser){ updateSummary(); }
+        if(_addedAg && currentUser){
+          updateSummary();
+          if(document.getElementById('cards-grid') && typeof renderCard === 'function'){
+            users.filter(u => u.active && !u.hidden).forEach(u => {
+              if(document.getElementById('card-' + u.id)) renderCard(u.id);
+            });
+          }
+        }
       }).catch(()=>{});
   } catch(_e){}
 
@@ -2604,6 +2611,19 @@ function isRecordCountedOnCardToday(h){
   const todayStart = (() => { const d = new Date(); d.setHours(0,0,0,0); return d.getTime(); })();
   if(h._dateKey === todayDk || (h.startEpoch && h.startEpoch >= todayStart)) return true;
   return isGenuineOvernightRecord(h, history, todayDk, todayStart);
+}
+
+// Define se um registro 'aguardando' (Aguardando Peça) pertence ao dia de HOJE
+// para exibição em amarelo dentro do card do operador e no informativo "Ag.peça".
+function isAguardandoOnCardToday(h){
+  if(!h || h.status !== 'aguardando') return false;
+  const todayDk = new Date().toDateString().replace(/ /g,'_');
+  const todayStart = (() => { const d = new Date(); d.setHours(0,0,0,0); return d.getTime(); })();
+  if(h.endDateKey === todayDk) return true;
+  if(h.endEpoch && h.endEpoch >= todayStart) return true;
+  if(h._dateKey === todayDk) return true;
+  if(h.startEpoch && h.startEpoch >= todayStart) return true;
+  return false;
 }
 
 // Contagem de máquinas do dia:
@@ -3796,9 +3816,45 @@ function getTodayCompletedList(uid){
       const key = selbNorm ? (selbNorm + '||' + sectorNorm) : ('_' + h._docId);
       if(seen.has(key)) return;
       seen.add(key);
-      out.push({ selb: h.selb, equipamento: h.equipamento, sec: calcDuracaoLiquida(h), _orderTs: h.endEpoch || h.startEpoch || 0 });
+      out.push({ selb: h.selb, sector: h.sector, equipamento: h.equipamento, sec: calcDuracaoLiquida(h), status: 'ok', _orderTs: h.endEpoch || h.startEpoch || 0 });
     });
   out.sort((a,b) => (a._orderTs || 0) - (b._orderTs || 0));
+  return out;
+}
+
+// Lista dos SELBs em 'Aguardando Peça' referentes ao dia de hoje por um usuário,
+// em ordem cronológica, deduplicados por SELB + setor (ignorando SELBs já aprovados hoje).
+function getTodayAguardandoList(uid){
+  const recs = history.filter(h => h.uid === uid && isAguardandoOnCardToday(h));
+  const okKeys = new Set(
+    getTodayCompletedList(uid)
+      .map(r => {
+        const selbNorm = String(r.selb || '').trim().toUpperCase();
+        const sectorNorm = String(r.sector || '').trim().toUpperCase();
+        return selbNorm ? (selbNorm + '||' + sectorNorm) : '';
+      })
+      .filter(Boolean)
+  );
+  const seen = new Set();
+  const out = [];
+  recs
+    .slice()
+    .sort((a,b) => (a.endEpoch || a.startEpoch || 0) - (b.endEpoch || b.startEpoch || 0))
+    .forEach(h => {
+      const selbNorm = String(h.selb || '').trim().toUpperCase();
+      const sectorNorm = String(h.sector || '').trim().toUpperCase();
+      const key = selbNorm ? (selbNorm + '||' + sectorNorm) : ('_' + h._docId);
+      if(seen.has(key) || (selbNorm && okKeys.has(key))) return;
+      seen.add(key);
+      out.push({
+        selb: h.selb,
+        sector: h.sector,
+        equipamento: h.equipamento,
+        sec: calcDuracaoLiquida(h),
+        status: 'aguardando',
+        _orderTs: h.endEpoch || h.startEpoch || 0
+      });
+    });
   return out;
 }
 
@@ -4117,18 +4173,28 @@ function _tvgRenderOp(uid, skipFit){
   el.style.order = -totalDia;
 
   const completed = getTodayCompletedList(uid);
-  const slots = Math.max(meta, totalDia);
+  const aguardando = getTodayAguardandoList(uid);
+  const agCount = aguardando.length;
+  const totalFilled = totalDia + agCount;
+  const slots = Math.max(meta, totalFilled);
   let steps = '';
   for(let i = 1; i <= slots; i++){
     if(i <= totalDia){
       const rec = completed[i - 1];
-      let late = false, txt = '';
+      let late = false, txt = '', title = `Aprovado #${i}`;
       if(rec){
         const avg = getAvgModeloSeconds(rec.equipamento, u.sector);
         if(avg && rec.sec > avg) late = true;
         txt = fmtCompactDuration(rec.sec);
+        title = `${rec.selb ? rec.selb + ' — ' : ''}Aprovado${rec.equipamento ? ' • ' + rec.equipamento : ''}`;
       }
-      steps += `<div class="tvg-step${late ? ' late' : ''}"><i>${i}</i>${txt}</div>`;
+      steps += `<div class="tvg-step${late ? ' late' : ''}" title="${esc(title)}"><i>${i}</i>${txt}</div>`;
+    } else if(i <= totalFilled){
+      const rec = aguardando[i - totalDia - 1];
+      const txt = rec ? fmtCompactDuration(rec.sec) : '';
+      const lbl = (rec && rec.selb && String(rec.selb).trim()) ? String(rec.selb).trim().toUpperCase() : `P${i - totalDia}`;
+      const title = `${rec && rec.selb ? rec.selb + ' — ' : ''}Aguardando Peça${rec && rec.equipamento ? ' • ' + rec.equipamento : ''}`;
+      steps += `<div class="tvg-step ag-peca" title="${esc(title)}"><i>${esc(lbl)}</i>${txt}</div>`;
     } else {
       steps += `<div class="tvg-step pend${i <= ex.expected ? ' due' : ''}"><i>${i}</i></div>`;
     }
@@ -4141,6 +4207,7 @@ function _tvgRenderOp(uid, skipFit){
       ${selbTag ? `<span class="tvg-selb">${esc(selbTag)}</span>` : ''}
       ${(isPaus || isAg) ? `<span class="tvg-tag-pause">${isAg ? 'AG. PEÇA' : 'PAUSADO'}</span>` : ''}
       <span class="tvg-exp ${ex.cls}" title="Expectativa agora">Exp. ${ex.expected}/${meta}</span>
+      <span class="tvg-ag${agCount > 0 ? ' has' : ''}" title="Aguardando peça hoje (${agCount})">Ag.peça ${agCount}</span>
       ${goal ? `<span class="tvg-tag-goal">${totalDia > meta ? '⚡ SUPERADA' : '🏆 META'}</span>` : ''}
       <span class="tvg-count"><b>${totalDia}</b><small>/${meta}</small></span>
     </div>
@@ -4299,6 +4366,9 @@ function renderCard(uid){
   const hRun = history.find(x=>x.uid===uid&&(x.status==='running'||x.status==='aguardando'));
   const equipName = s.selb ? getEquipName(s.selb) : (hRun ? getEquipName(hRun.selb) : "");
   
+  const aguardandoList = getTodayAguardandoList(uid);
+  const agCount = aguardandoList.length;
+
   let badgeHtml = '';
   if (totalDia >= metaDia) {
     const badgeText = totalDia > metaDia ? '⚡ META SUPERADA' : '🏆 META ATINGIDA';
@@ -4313,27 +4383,37 @@ function renderCard(uid){
     let stepsHtml = '';
     for (let i = 1; i <= totalDia; i++) {
       const rec = completedList[i-1];
-      let late = false, top = '', bot = '';
+      let late = false, top = '', bot = '', title = `Aprovado #${i}`;
       if (rec) {
         const avgSec = getAvgModeloSeconds(rec.equipamento, u.sector);
         if (avgSec && rec.sec > avgSec) late = true;
         top = fmtCompactDuration(rec.sec);
         if (avgSec) bot = fmtCompactDuration(avgSec);
+        title = `${rec.selb ? rec.selb + ' — ' : ''}Aprovado${rec.equipamento ? ' • ' + rec.equipamento : ''}`;
       }
-      stepsHtml += `<div class="cc-step${late ? ' late' : ''}">${top ? `<span class="cc-t-top">${top}</span>` : ''}${i}${bot ? `<span class="cc-t-bot">${bot}</span>` : ''}</div>`;
+      stepsHtml += `<div class="cc-step${late ? ' late' : ''}" title="${esc(title)}">${top ? `<span class="cc-t-top">${top}</span>` : ''}${i}${bot ? `<span class="cc-t-bot">${bot}</span>` : ''}</div>`;
     }
+    aguardandoList.forEach((rec, idx) => {
+      const avgSec = getAvgModeloSeconds(rec.equipamento, u.sector);
+      const top = fmtCompactDuration(rec.sec);
+      const bot = avgSec ? fmtCompactDuration(avgSec) : '';
+      const lbl = (rec.selb && String(rec.selb).trim()) ? String(rec.selb).trim().toUpperCase() : `P${idx + 1}`;
+      const title = `${rec.selb ? rec.selb + ' — ' : ''}Aguardando Peça${rec.equipamento ? ' • ' + rec.equipamento : ''}`;
+      stepsHtml += `<div class="cc-step ag-peca" title="${esc(title)}">${top ? `<span class="cc-t-top">${top}</span>` : ''}${esc(lbl)}${bot ? `<span class="cc-t-bot">${bot}</span>` : ''}</div>`;
+    });
     const showTimer = (isRun || isPaus || isAg) && s.selb;
     const ccBadge = (totalDia >= metaDia) ? `<div class="cc-badge">${totalDia > metaDia ? '⚡ META SUPERADA' : '🏆 META ATINGIDA'}</div>` : '';
     card.innerHTML = `
       <div class="cc-head">
-        <div class="cc-name" title="${u.name}">${u.name}</div>
-        ${selbTag ? `<div class="cc-selb" title="SELB em andamento">${selbTag}</div>` : ''}
+        <div class="cc-name" title="${esc(u.name)}">${esc(u.name)}</div>
+        ${selbTag ? `<div class="cc-selb" title="SELB em andamento">${esc(selbTag)}</div>` : ''}
         <div class="cc-exp ${statusClass}" title="Expectativa agora (${expectedMachines} de ${metaDia} no dia)">Exp. ${expectedMachines}/${metaDia}</div>
+        <div class="cc-ag${agCount > 0 ? ' has' : ''}" title="Aguardando peça hoje (${agCount})">Ag.peça ${agCount}</div>
         <div class="cc-spacer"></div>
         ${ccBadge}
         <div class="sdot ${isRun?'running':(isPaus||isAg)?'paused':''}"></div>
       </div>
-      <div class="cc-steps${totalDia === 0 ? ' empty' : ''}">${stepsHtml || '<div class="cc-empty">Nenhum SELB finalizado ainda</div>'}</div>
+      <div class="cc-steps${(totalDia + agCount) === 0 ? ' empty' : ''}">${stepsHtml || '<div class="cc-empty">Nenhum SELB finalizado ainda</div>'}</div>
       <div class="cc-machine"><span class="cc-machine-ico">🔧</span><span class="cc-machine-text${equipName ? '' : ' none'}" title="${equipName || ''}">${equipName || 'Nenhum equipamento em andamento'}</span></div>
       ${(isRun || isAg) && u.sector === 'COMPLEXA' ? `
       <div class="card-followup">
@@ -4371,12 +4451,13 @@ function renderCard(uid){
         <div class="card-name">${u.name}</div>
         ${(s.selb || hRun?.selb) ? `<div class="card-selb-tag" title="SELB em andamento">${s.selb || hRun.selb}</div>` : ''}
         <div class="card-exp-tag ${statusClass}" title="Expectativa agora (${expectedMachines} de ${metaDia} no dia)">Exp. ${expectedMachines}/${metaDia}</div>
+        <div class="card-ag-tag${agCount > 0 ? ' has' : ''}" title="Aguardando peça hoje (${agCount})">Ag.peça ${agCount}</div>
       </div>
       <div class="sdot ${isRun?'running':(isPaus||isAg)?'paused':''}"></div>
     </div>
     
     <div class="prog-area">
-      <div class="prog-segments${totalDia > metaDia ? ' compact' : ''}" style="grid-template-columns:repeat(${Math.min(8, metaDia)},1fr)">
+      <div class="prog-segments${(totalDia + agCount) > metaDia ? ' compact' : ''}" style="grid-template-columns:repeat(${Math.min(8, Math.max(metaDia, totalDia + agCount))},1fr)">
         ${(function(){
           const completedList = getTodayCompletedList(uid);
           const totalSegments = totalDia; // começa em 0 e gera um quadradinho por SELB finalizado
@@ -4387,6 +4468,7 @@ function renderCard(uid){
             let cls = 'step';
             let labelTop = '';
             let labelBottom = '';
+            let title = `Aprovado #${i}`;
             if(isActive){
               const rec = completedList[i-1];
               let segColor = 'goal'; // padrão verde se não houver dados de comparação
@@ -4397,17 +4479,30 @@ function renderCard(uid){
                 }
                 labelTop = fmtCompactDuration(rec.sec);
                 if(avgSec) labelBottom = fmtCompactDuration(avgSec);
+                title = `${rec.selb ? rec.selb + ' — ' : ''}Aprovado${rec.equipamento ? ' • ' + rec.equipamento : ''}`;
               }
               cls += ' active ' + segColor;
             } else if(isExpected){
               cls += ' expected';
             }
-            h += `<div class="${cls}">
+            h += `<div class="${cls}" title="${esc(title)}">
               ${labelTop ? `<span class="step-time step-time-top">${labelTop}</span>` : ''}
               ${labelBottom ? `<span class="step-time step-time-bottom">${labelBottom}</span>` : ''}
               <span class="step-num${isActive ? ' active' : ''}">${i}</span>
             </div>`;
           }
+          aguardandoList.forEach((rec, idx) => {
+            const avgSec = getAvgModeloSeconds(rec.equipamento, u.sector);
+            const labelTop = fmtCompactDuration(rec.sec);
+            const labelBottom = avgSec ? fmtCompactDuration(avgSec) : '';
+            const lbl = (rec.selb && String(rec.selb).trim()) ? String(rec.selb).trim().toUpperCase() : `P${idx + 1}`;
+            const title = `${rec.selb ? rec.selb + ' — ' : ''}Aguardando Peça${rec.equipamento ? ' • ' + rec.equipamento : ''}`;
+            h += `<div class="step active ag-peca" title="${esc(title)}">
+              ${labelTop ? `<span class="step-time step-time-top">${labelTop}</span>` : ''}
+              ${labelBottom ? `<span class="step-time step-time-bottom">${labelBottom}</span>` : ''}
+              <span class="step-num active ag-peca-num">${esc(lbl)}</span>
+            </div>`;
+          });
           return h;
         })()}
       </div>
@@ -5506,6 +5601,9 @@ async function confirmarInicio(){
     if(prevAg._docId && prevAg._dateKey){
       await dbUpdateHistory(prevAg._docId, prevAg._dateKey, { status: 'Retomada A.G' }).catch(()=>{});
     }
+    if(prevAg.uid && prevAg.uid !== actionUid && document.getElementById('card-' + prevAg.uid) && typeof renderCard === 'function'){
+      renderCard(prevAg.uid);
+    }
     // Não remove do array history nem de _consultaRecords para manter visível
   }
 
@@ -5849,6 +5947,9 @@ async function confirmarFin(){
     for(const p of pendingPeca){
       p.status = 'Retomada A.G';
       await dbUpdateHistory(p._docId, p._dateKey, { status: 'Retomada A.G' }).catch(()=>{});
+      if(p.uid && p.uid !== actionUid && document.getElementById('card-' + p.uid) && typeof renderCard === 'function'){
+        renderCard(p.uid);
+      }
     }
   }
 
@@ -7174,6 +7275,7 @@ async function liberarPeca(docId, dateKey){
     
     // Recarrega vista e sumário
     renderPecasView();
+    if(h && h.uid && document.getElementById('card-' + h.uid) && typeof renderCard === 'function') renderCard(h.uid);
     updateSummary();
     alert("SELB aprovado e liberado com sucesso!");
   } catch(e) {
