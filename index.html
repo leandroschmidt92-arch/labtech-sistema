@@ -798,18 +798,18 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
    ETIQUETADOR — Etiqueta de Código 150×100 mm   ETIQUETADOR-CSS-INTEGRADO
    Integrado à aba 🛠️ SELBs Aguardando Peças
 ═══════════════════════════════════════════════ */
-#etq-painel {
+#etq-painel, .etq-painel {
   background: rgba(99,179,237,.07);
   border: 1px solid rgba(99,179,237,.35);
   border-radius: 14px;
   padding: 16px 18px;
   margin-bottom: 16px;
 }
-#etq-painel-header {
+#etq-painel-header, .etq-painel-header {
   display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 0; flex-wrap: wrap; gap: 8px;
+  margin-bottom: 0; flex-wrap: wrap; gap: 8px; cursor: pointer; user-select: none;
 }
-#etq-painel-header h3 {
+#etq-painel-header h3, .etq-painel-header h3 {
   font-size: 14px; font-weight: 700; color: #63b3ed; margin: 0;
   display: flex; align-items: center; gap: 8px;
 }
@@ -845,13 +845,64 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
   font-size: 5mm; font-weight: 600; letter-spacing: 0.35em; padding-left: 0.35em; color: #000;
 }
 /* Preview escalado */
-#etq-preview-scale-wrap {
-  transform-origin: top center;
-  transform: scale(0.52);
-  margin-bottom: calc((100mm * 0.52) - 100mm);
+#etq-preview-scale-wrap, .etq-preview-scale-wrap {
+  width: 150mm;
+  height: 100mm;
+  transform-origin: top left;
+  transform: scale(0.50);
+  margin-bottom: calc((100mm * 0.50) - 100mm);
   margin-top: 0;
 }
 #etq-print-area { display: none; }
+
+/* ── Auto-ocultar barra de período + abas na tela de SCRAP após 10s ── */
+#view-relatorios .rel-top-bar {
+  transition: opacity .25s ease, max-height .25s ease, margin .25s ease, padding .25s ease, border-color .25s ease;
+  max-height: 260px;
+}
+#view-relatorios.rel-scrap-bars-hidden .rel-top-bar {
+  opacity: 0 !important;
+  max-height: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-width: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+#rel-scrap-bars-reveal {
+  display: none;
+  justify-content: center;
+  align-items: center;
+  padding: 2px 0 8px;
+  margin-bottom: 4px;
+  width: 100%;
+  cursor: default;
+}
+#view-relatorios.rel-scrap-bars-hidden #rel-scrap-bars-reveal {
+  display: flex;
+}
+#btn-rel-scrap-show-bars {
+  background: rgba(255,255,255,.04);
+  border: 1px solid var(--border2);
+  border-radius: 99px;
+  color: var(--muted);
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 14px;
+  cursor: pointer;
+  transition: all .15s;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#btn-rel-scrap-show-bars:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: rgba(79,142,247,.1);
+}
 
 /* ──── IMPRESSÃO da etiqueta de código ──── */
 @media print {
@@ -1840,7 +1891,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
   <!-- ── RELATÓRIOS ── -->
   <div class="view" id="view-relatorios">
     <!-- Filtro global de data — compartilhado por todas as abas -->
-    <div id="rel-global-date-bar" style="
+    <div id="rel-global-date-bar" class="rel-top-bar" style="
       display:flex;align-items:center;gap:10px;
       background:var(--bg2);border:1px solid var(--border2);
       border-radius:12px;padding:10px 16px;margin-bottom:14px;flex-wrap:wrap;
@@ -1872,7 +1923,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
     </div>
 
     <!-- Rel sub-tabs -->
-    <div style="display:flex;gap:8px;margin-bottom:20px;border-bottom:1px solid var(--border);padding-bottom:14px;align-items:center">
+    <div id="rel-subtabs-bar" class="rel-top-bar" style="display:flex;gap:8px;margin-bottom:20px;border-bottom:1px solid var(--border);padding-bottom:14px;align-items:center">
       <button id="reltab-prod"   onclick="setRelSubTab('prod')"   style="background:var(--accent);color:#fff;border:none;border-radius:9px;font-family:var(--font);font-size:12px;font-weight:600;padding:7px 18px;cursor:pointer">📊 Produtividade</button>
       <button id="reltab-pedido" onclick="setRelSubTab('pedido')" style="background:none;color:var(--muted);border:1px solid var(--border2);border-radius:9px;font-family:var(--font);font-size:12px;font-weight:600;padding:7px 18px;cursor:pointer">📦 Facilitador de Pedido</button>
       <button id="reltab-scrap"  onclick="setRelSubTab('scrap')"  style="background:none;color:var(--muted);border:1px solid var(--border2);border-radius:9px;font-family:var(--font);font-size:12px;font-weight:600;padding:7px 18px;cursor:pointer">🗑️ SCRAP</button>
@@ -1892,6 +1943,14 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
         font-size:12px;font-weight:600;padding:7px 16px;cursor:pointer;
         animation:pulse 1.5s ease infinite;
       ">🔄 Novos dados — clique para atualizar</button>
+    </div>
+    <div id="rel-scrap-bars-reveal"
+         onmouseenter="if(typeof _relScrapRevealHoverIn==='function')_relScrapRevealHoverIn()"
+         onmouseleave="if(typeof _relScrapRevealHoverOut==='function')_relScrapRevealHoverOut()">
+      <button type="button" id="btn-rel-scrap-show-bars" onclick="if(typeof relScrapShowBars==='function')relScrapShowBars(true)">
+        ▾ Mostrar barra de período e abas
+        <span id="rel-scrap-reveal-badge" style="display:none;background:rgba(61,214,140,.2);color:var(--accent2);border:1px solid rgba(61,214,140,.5);border-radius:99px;padding:1px 7px;font-size:10px;font-weight:700">🔄 Novos dados</span>
+      </button>
     </div>
 
     <!-- SUB-VIEW: Produtividade -->
@@ -2012,17 +2071,6 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
             <button class="stab" onclick="setScrapFilter('COMPLEXA',this)">Complexa</button>
             <button class="stab" onclick="setScrapFilter('ELETRÔNICA',this)">Eletrônica</button>
           </div>
-          <!-- Botão Registrar SCRAP direto — visível para Desmembramento e Admin -->
-          <button id="btn-registrar-scrap-direto" onclick="abrirModalScrapDireto()" style="
-            display:none;
-            background:rgba(167,139,250,.15);border:1px solid rgba(167,139,250,.5);border-radius:9px;
-            color:var(--purple);font-family:var(--font);font-size:12px;font-weight:700;
-            padding:8px 16px;cursor:pointer;white-space:nowrap;transition:all .15s;
-            box-shadow:0 0 12px rgba(167,139,250,.15)
-          " onmouseover="this.style.background='rgba(167,139,250,.25)'"
-             onmouseout="this.style.background='rgba(167,139,250,.15)'">
-            🗑️ Registrar SCRAP
-          </button>
           <button id="copy-scrap-btn" onclick="copiarScrapSelbs()" style="
             background:var(--bg3);border:1px solid var(--border2);border-radius:9px;
             color:var(--muted);font-family:var(--font);font-size:12px;font-weight:600;
@@ -2043,7 +2091,15 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
       </div>
       <div id="scrap-loading" style="display:none;text-align:center;padding:20px;color:var(--muted);font-size:13px">Carregando registros...</div>
       <!-- KPI SCRAP -->
-      <div id="scrap-kpi" style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:20px"></div>
+      <div id="scrap-kpi"></div>
+      <!-- Botão central de destaque: Registrar SCRAP direto (visível para Desmembramento e Admin) -->
+      <div id="scrap-registrar-cta-wrap" style="display:none;justify-content:center;margin:4px 0 16px">
+        <button id="btn-registrar-scrap-direto" class="btn-scrap-cta" onclick="abrirModalScrapDireto()">
+          🗑️ Registrar SCRAP
+        </button>
+      </div>
+      <!-- ── ETIQUETADOR DE CÓDIGO (SCRAP) ── -->
+      <div id="etq-painel-scrap" class="etq-painel"></div>
       <!-- Table -->
       <div style="background:var(--bg2);border:1px solid var(--border);border-radius:14px;padding:20px">
         <div style="overflow-x:auto">
@@ -3183,77 +3239,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
     </div>
 
     <!-- ── ETIQUETADOR DE CÓDIGO (integrado do projeto etiquetador) ── -->
-    <div id="etq-painel">
-      <div id="etq-painel-header">
-        <h3>
-          🏷️ Imprimir Etiqueta de Código
-          <span style="background:#63b3ed;color:#0d1f33;border-radius:99px;padding:2px 8px;font-size:10px;font-weight:800">150×100 mm · Code 128</span>
-        </h3>
-        <button onclick="etqToggle()" id="btn-toggle-etq"
-          style="background:none;border:none;color:#63b3ed;font-size:18px;cursor:pointer;line-height:1;padding:2px 6px"
-          title="Retrair/Expandir">▼</button>
-      </div>
-
-      <div id="etq-body-wrap">
-        <!-- Campo único de cola -->
-        <div style="margin:10px 0 14px">
-          <label style="font-size:10px;font-weight:700;color:#63b3ed;text-transform:uppercase;letter-spacing:.08em;display:block;margin-bottom:6px">
-            📋 Cole o código + descrição (separados por TAB ou espaço)
-          </label>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <input id="etq-paste-field"
-              class="sinp"
-              placeholder="Ex.: FA16191   CABECA DE IMPRESSAO EPSON WF6090..."
-              oninput="etqParsePaste(this.value)"
-              onpaste="setTimeout(()=>etqParsePaste(document.getElementById('etq-paste-field').value),10)"
-              style="flex:1;min-width:280px;font-family:var(--mono);font-size:13px;font-weight:600;letter-spacing:.02em">
-            <button onclick="etqImprimir()"
-              style="background:#63b3ed;border:none;border-radius:9px;color:#0d1f33;font-family:var(--font);font-size:13px;font-weight:700;padding:10px 22px;cursor:pointer;white-space:nowrap;display:flex;align-items:center;gap:6px">
-              🖨️ Imprimir
-            </button>
-            <button onclick="etqLimpar()"
-              style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--muted);font-family:var(--font);font-size:13px;font-weight:600;padding:10px 14px;cursor:pointer">
-              ✕
-            </button>
-          </div>
-          <div id="etq-parsed-info" style="margin-top:6px;font-size:11px;display:none;align-items:center;gap:10px;flex-wrap:wrap">
-            <span style="color:var(--muted)">Código:</span>
-            <code id="etq-parsed-code" style="color:#63b3ed;font-weight:700;font-size:12px"></code>
-            <span style="color:var(--muted)">·</span>
-            <span style="color:var(--muted)">Descrição:</span>
-            <span id="etq-parsed-desc-info" style="color:var(--text);font-size:11px"></span>
-          </div>
-          <div id="etq-code-warn" style="display:none;font-size:10px;color:#f97316;margin-top:5px;font-weight:600">
-            ⚠️ Código contém caracteres fora do ASCII imprimível — não gera barras Code 128
-          </div>
-        </div>
-
-        <!-- Preview compacto -->
-        <div style="display:flex;justify-content:center">
-          <div>
-            <div style="font-size:9px;font-weight:700;color:var(--muted);text-align:center;margin-bottom:6px;text-transform:uppercase;letter-spacing:.07em">Pré-visualização (escala ~50% — real: 150×100 mm)</div>
-            <div style="overflow:hidden;width:calc(150mm * 0.50);height:calc(100mm * 0.50);border-radius:4px;box-shadow:0 2px 12px rgba(0,0,0,.4)">
-              <div id="etq-preview-scale-wrap">
-                <div id="etq-preview-label" class="etq-label-sheet">
-                  <div class="etq-label-head">
-                    <span class="etq-label-kicker">Código</span>
-                    <span class="etq-label-code" id="etq-prev-code" style="font-size:12mm">—</span>
-                  </div>
-                  <p class="etq-label-desc" id="etq-prev-desc" data-size="lg">&nbsp;</p>
-                  <div class="etq-label-foot">
-                    <div class="etq-barcode-wrap">
-                      <svg id="etq-prev-barcode" class="etq-barcode-svg" role="img" aria-label="Código de barras"></svg>
-                    </div>
-                    <span class="etq-label-human" id="etq-prev-human">—</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <p style="font-size:10px;color:var(--muted);text-align:center;margin:6px 0 0">Ao imprimir: papel <b>15×10 cm</b> · margens <b>nenhuma</b> · escala <b>100%</b></p>
-          </div>
-        </div>
-      </div>
-    </div>
+    <div id="etq-painel" class="etq-painel"></div>
     <!-- FIM ETIQUETADOR -->
 
   </div>
@@ -5046,6 +5032,35 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
   </div>
 </div>
 
+<!-- ═══ MODAL: PEÇAS ENTREGUES AO REGISTRAR SCRAP (RETORNO ESTOQUE) ═══ -->
+<div class="modal-overlay hidden" id="modal-scrap-pecas-entregues" style="z-index:1200" onclick="if(event.target===this)closeModal('modal-scrap-pecas-entregues')">
+  <div class="modal" style="max-width:620px;width:94vw;max-height:88vh;display:flex;flex-direction:column">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:42px;height:42px;border-radius:12px;background:rgba(34,211,238,.14);border:1px solid rgba(34,211,238,.35);display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0">📦</div>
+        <div>
+          <h2 style="color:#22d3ee;font-size:17px;margin:0">Peças Entregues neste SELB</h2>
+          <div class="msub" id="mspe-sub" style="margin:3px 0 0">—</div>
+        </div>
+      </div>
+      <button type="button" onclick="closeModal('modal-scrap-pecas-entregues')" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;line-height:1;padding:2px 6px">×</button>
+    </div>
+
+    <div id="mspe-pietro-banner" style="font-size:11.5px;line-height:1.45;border-radius:10px;padding:9px 12px;margin-bottom:12px"></div>
+
+    <div id="mspe-lista" style="overflow-y:auto;flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;padding-right:2px"></div>
+
+    <div class="merr" id="mspe-err" style="margin-top:8px"></div>
+    <div class="mbtns" style="margin-top:12px">
+      <button type="button" class="btn bg" id="btn-mspe-fechar" style="flex:0.6" onclick="closeModal('modal-scrap-pecas-entregues')">Ignorar / Fechar</button>
+      <button type="button" class="btn" id="btn-mspe-confirmar" onclick="confirmarRetornoEstoqueScrap()" style="
+        background:rgba(34,211,238,.2);border:1px solid rgba(34,211,238,.55);color:#22d3ee;
+        font-weight:700;flex:1.2
+      ">↩️ Retorno Estoque</button>
+    </div>
+  </div>
+</div>
+
 
 <!-- ═══ MODAL: AJUSTAR TEMPO ═══ -->
 <div class="modal-overlay hidden" id="modal-ajuste-tempo" onclick="if(event.target===this)closeModal('modal-ajuste-tempo')">
@@ -6372,6 +6387,24 @@ function pedPrintLabels() {
 <!-- ── ETIQUETADOR DE CÓDIGO — JavaScript & Impressão Confiável ── -->
 <script>
 (function() {
+  var ETQ_PANELS = [
+    { ctx: '', containerId: 'etq-painel', defaultCollapsed: false },
+    { ctx: 'scrap', containerId: 'etq-painel-scrap', defaultCollapsed: true }
+  ];
+
+  function etqId(base, ctx) {
+    return ctx ? (base + '-' + ctx) : base;
+  }
+  function etqToggleBtnId(ctx) {
+    return ctx ? ('btn-toggle-etq-' + ctx) : 'btn-toggle-etq';
+  }
+  function etqStorageKey(ctx) {
+    return ctx ? ('etq-collapsed-' + ctx) : 'etq-collapsed';
+  }
+  function escapeHtml(t) {
+    return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
   function descSize(text) {
     if (text.length > 90) return 'sm';
     if (text.length > 55) return 'md';
@@ -6394,15 +6427,108 @@ function pedPrintLabels() {
     return { code: tokens[0] || '', desc: tokens.slice(1).join(' ') };
   }
 
-  window.etqParsePaste = function(raw) {
+  function renderBarcodeSvg(svgEl, code) {
+    if (!svgEl) return;
+    if (code && isEncodable(code) && typeof JsBarcode !== 'undefined') {
+      try {
+        JsBarcode(svgEl, code, {
+          format: 'CODE128', displayValue: false, margin: 0,
+          width: 2, height: 100, background: 'transparent', lineColor: '#000'
+        });
+        var w = (svgEl.getAttribute('width') || '200').replace('px', '');
+        var h = (svgEl.getAttribute('height') || '100').replace('px', '');
+        svgEl.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+        svgEl.removeAttribute('width');
+        svgEl.removeAttribute('height');
+        svgEl.setAttribute('preserveAspectRatio', 'none');
+        svgEl.style.removeProperty('transform');
+        return;
+      } catch(e) {}
+    }
+    while (svgEl.firstChild) svgEl.removeChild(svgEl.firstChild);
+  }
+
+  function buildEtqPainelHtml(ctx) {
+    var cArg = ctx ? "'" + ctx + "'" : '';
+    var pasteId = etqId('etq-paste-field', ctx);
+    return '' +
+      '<div id="' + etqId('etq-painel-header', ctx) + '" class="etq-painel-header" onclick="etqToggle(' + cArg + ')">' +
+        '<h3>' +
+          '🏷️ Imprimir Etiqueta de Código ' +
+          '<span style="background:#63b3ed;color:#0d1f33;border-radius:99px;padding:2px 8px;font-size:10px;font-weight:800">150×100 mm · Code 128</span>' +
+        '</h3>' +
+        '<button type="button" onclick="event.stopPropagation();etqToggle(' + cArg + ')" id="' + etqToggleBtnId(ctx) + '" ' +
+          'style="background:none;border:none;color:#63b3ed;font-size:18px;cursor:pointer;line-height:1;padding:2px 6px" ' +
+          'title="Retrair/Expandir">▼</button>' +
+      '</div>' +
+      '<div id="' + etqId('etq-body-wrap', ctx) + '">' +
+        '<div style="margin:10px 0 14px">' +
+          '<label style="font-size:10px;font-weight:700;color:#63b3ed;text-transform:uppercase;letter-spacing:.08em;display:block;margin-bottom:6px">' +
+            '📋 Cole o código + descrição (separados por TAB ou espaço)' +
+          '</label>' +
+          '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+            '<input id="' + pasteId + '" ' +
+              'class="sinp" ' +
+              'placeholder="Ex.: FA16191   CABECA DE IMPRESSAO EPSON WF6090..." ' +
+              'oninput="etqParsePaste(this.value' + (ctx ? ",'" + ctx + "'" : '') + ')" ' +
+              'onpaste="setTimeout(function(){var el=document.getElementById(\'' + pasteId + '\');if(el)etqParsePaste(el.value' + (ctx ? ",'" + ctx + "'" : '') + ');},10)" ' +
+              'style="flex:1;min-width:240px;font-family:var(--mono);font-size:13px;font-weight:600;letter-spacing:.02em">' +
+            '<button type="button" onclick="etqImprimir(' + cArg + ')" ' +
+              'style="background:#63b3ed;border:none;border-radius:9px;color:#0d1f33;font-family:var(--font);font-size:13px;font-weight:700;padding:10px 22px;cursor:pointer;white-space:nowrap;display:flex;align-items:center;gap:6px">' +
+              '🖨️ Imprimir' +
+            '</button>' +
+            '<button type="button" onclick="etqLimpar(' + cArg + ')" ' +
+              'style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--muted);font-family:var(--font);font-size:13px;font-weight:600;padding:10px 14px;cursor:pointer">' +
+              '✕' +
+            '</button>' +
+          '</div>' +
+          '<div id="' + etqId('etq-parsed-info', ctx) + '" style="margin-top:6px;font-size:11px;display:none;align-items:center;gap:10px;flex-wrap:wrap">' +
+            '<span style="color:var(--muted)">Código:</span>' +
+            '<code id="' + etqId('etq-parsed-code', ctx) + '" style="color:#63b3ed;font-weight:700;font-size:12px"></code>' +
+            '<span style="color:var(--muted)">·</span>' +
+            '<span style="color:var(--muted)">Descrição:</span>' +
+            '<span id="' + etqId('etq-parsed-desc-info', ctx) + '" style="color:var(--text);font-size:11px"></span>' +
+          '</div>' +
+          '<div id="' + etqId('etq-code-warn', ctx) + '" style="display:none;font-size:10px;color:#f97316;margin-top:5px;font-weight:600">' +
+            '⚠️ Código contém caracteres fora do ASCII imprimível — não gera barras Code 128' +
+          '</div>' +
+        '</div>' +
+        '<div style="display:flex;justify-content:center">' +
+          '<div>' +
+            '<div style="font-size:9px;font-weight:700;color:var(--muted);text-align:center;margin-bottom:6px;text-transform:uppercase;letter-spacing:.07em">Pré-visualização (escala ~50% — real: 150×100 mm)</div>' +
+            '<div style="overflow:hidden;width:calc(150mm * 0.50);height:calc(100mm * 0.50);border-radius:4px;box-shadow:0 2px 12px rgba(0,0,0,.4)">' +
+              '<div id="' + etqId('etq-preview-scale-wrap', ctx) + '" class="etq-preview-scale-wrap">' +
+                '<div id="' + etqId('etq-preview-label', ctx) + '" class="etq-label-sheet">' +
+                  '<div class="etq-label-head">' +
+                    '<span class="etq-label-kicker">Código</span>' +
+                    '<span class="etq-label-code" id="' + etqId('etq-prev-code', ctx) + '" style="font-size:12mm">—</span>' +
+                  '</div>' +
+                  '<p class="etq-label-desc" id="' + etqId('etq-prev-desc', ctx) + '" data-size="lg">&nbsp;</p>' +
+                  '<div class="etq-label-foot">' +
+                    '<div class="etq-barcode-wrap">' +
+                      '<svg id="' + etqId('etq-prev-barcode', ctx) + '" class="etq-barcode-svg" role="img" aria-label="Código de barras"></svg>' +
+                    '</div>' +
+                    '<span class="etq-label-human" id="' + etqId('etq-prev-human', ctx) + '">—</span>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<p style="font-size:10px;color:var(--muted);text-align:center;margin:6px 0 0">Ao imprimir: papel <b>15×10 cm</b> · margens <b>nenhuma</b> · escala <b>100%</b></p>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  window.etqParsePaste = function(raw, ctx) {
+    ctx = ctx || '';
     var p = parseLine(raw);
     var code = p.code;
     var desc = p.desc;
 
-    var info = document.getElementById('etq-parsed-info');
-    var pcEl = document.getElementById('etq-parsed-code');
-    var pdEl = document.getElementById('etq-parsed-desc-info');
-    var warn = document.getElementById('etq-code-warn');
+    var info = document.getElementById(etqId('etq-parsed-info', ctx));
+    var pcEl = document.getElementById(etqId('etq-parsed-code', ctx));
+    var pdEl = document.getElementById(etqId('etq-parsed-desc-info', ctx));
+    var warn = document.getElementById(etqId('etq-code-warn', ctx));
 
     if (code) {
       if (info) info.style.display = 'flex';
@@ -6414,14 +6540,15 @@ function pedPrintLabels() {
       if (warn) warn.style.display = 'none';
     }
 
-    etqUpdatePreview(code, desc);
+    etqUpdatePreview(code, desc, ctx);
   };
 
-  function etqUpdatePreview(code, desc) {
-    var prevCode  = document.getElementById('etq-prev-code');
-    var prevDesc  = document.getElementById('etq-prev-desc');
-    var prevHuman = document.getElementById('etq-prev-human');
-    var svg       = document.getElementById('etq-prev-barcode');
+  function etqUpdatePreview(code, desc, ctx) {
+    ctx = ctx || '';
+    var prevCode  = document.getElementById(etqId('etq-prev-code', ctx));
+    var prevDesc  = document.getElementById(etqId('etq-prev-desc', ctx));
+    var prevHuman = document.getElementById(etqId('etq-prev-human', ctx));
+    var svg       = document.getElementById(etqId('etq-prev-barcode', ctx));
 
     if (prevCode)  prevCode.textContent = code || '—';
     if (prevHuman) prevHuman.textContent = code || '—';
@@ -6430,26 +6557,12 @@ function pedPrintLabels() {
       prevDesc.setAttribute('data-size', descSize(desc));
     }
 
-    if (svg && code && isEncodable(code) && typeof JsBarcode !== 'undefined') {
-      try {
-        JsBarcode(svg, code, {
-          format: 'CODE128', displayValue: false, margin: 0,
-          width: 2, height: 100, background: 'transparent', lineColor: '#000'
-        });
-        var w = (svg.getAttribute('width') || '200').replace('px','');
-        var h = (svg.getAttribute('height') || '100').replace('px','');
-        svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
-        svg.removeAttribute('width'); svg.removeAttribute('height');
-        svg.setAttribute('preserveAspectRatio', 'none');
-        svg.style.removeProperty('transform');
-      } catch(e) {}
-    } else if (svg) {
-      while (svg.firstChild) svg.removeChild(svg.firstChild);
-    }
+    renderBarcodeSvg(svg, code);
   }
 
-  window.etqImprimir = function() {
-    var raw  = (document.getElementById('etq-paste-field') || {}).value || '';
+  window.etqImprimir = function(ctx) {
+    ctx = ctx || '';
+    var raw  = (document.getElementById(etqId('etq-paste-field', ctx)) || {}).value || '';
     var p    = parseLine(raw);
     var code = p.code;
     var desc = p.desc;
@@ -6460,21 +6573,8 @@ function pedPrintLabels() {
       return;
     }
 
-    // Criar SVG temporário para gerar código de barras
     var tempSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    if (typeof JsBarcode !== 'undefined') {
-      try {
-        JsBarcode(tempSvg, code, {
-          format: 'CODE128', displayValue: false, margin: 0,
-          width: 2, height: 100, background: 'transparent', lineColor: '#000'
-        });
-        var w = (tempSvg.getAttribute('width') || '200').replace('px','');
-        var h = (tempSvg.getAttribute('height') || '100').replace('px','');
-        tempSvg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
-        tempSvg.removeAttribute('width'); tempSvg.removeAttribute('height');
-        tempSvg.setAttribute('preserveAspectRatio', 'none');
-      } catch(e) {}
-    }
+    renderBarcodeSvg(tempSvg, code);
 
     var barcodeXml = tempSvg.outerHTML;
     var dSize = descSize(desc);
@@ -6508,10 +6608,6 @@ function pedPrintLabels() {
       '.etq-barcode-wrap svg { display: block; width: 100%; height: 100%; }' +
       '.etq-label-human { font-family: "JetBrains Mono", monospace; font-size: 5mm; font-weight: 600; letter-spacing: 0.35em; padding-left: 0.35em; color: #000; }';
 
-    function escapeHtml(t) {
-      return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    }
-
     var doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Etiqueta ' + escapeHtml(code) + '</title>' +
               '<style>' + printCss + '</style></head><body>' + labelHtml + '</body></html>';
 
@@ -6534,45 +6630,58 @@ function pedPrintLabels() {
     }, 150);
   };
 
-  window.etqLimpar = function() {
-    var f = document.getElementById('etq-paste-field');
+  window.etqLimpar = function(ctx) {
+    ctx = ctx || '';
+    var f = document.getElementById(etqId('etq-paste-field', ctx));
     if (f) f.value = '';
-    var info = document.getElementById('etq-parsed-info');
+    var info = document.getElementById(etqId('etq-parsed-info', ctx));
     if (info) info.style.display = 'none';
-    var warn = document.getElementById('etq-code-warn');
+    var warn = document.getElementById(etqId('etq-code-warn', ctx));
     if (warn) warn.style.display = 'none';
-    etqUpdatePreview('', '');
+    etqUpdatePreview('', '', ctx);
   };
 
-  window.etqToggle = function() {
-    var body = document.getElementById('etq-body-wrap');
-    var btn  = document.getElementById('btn-toggle-etq');
+  window.etqToggle = function(ctx) {
+    ctx = ctx || '';
+    var body = document.getElementById(etqId('etq-body-wrap', ctx));
+    var btn  = document.getElementById(etqToggleBtnId(ctx));
     if (!body) return;
     var collapsed = body.style.display === 'none';
     body.style.display = collapsed ? '' : 'none';
     if (btn) btn.textContent = collapsed ? '▼' : '▶';
-    try { localStorage.setItem('etq-collapsed', collapsed ? '0' : '1'); } catch(e){}
+    try { localStorage.setItem(etqStorageKey(ctx), collapsed ? '0' : '1'); } catch(e){}
   };
 
-  document.addEventListener('DOMContentLoaded', function() {
-    try {
-      if (localStorage.getItem('etq-collapsed') === '1') {
-        var body = document.getElementById('etq-body-wrap');
-        var btn  = document.getElementById('btn-toggle-etq');
-        if (body) body.style.display = 'none';
-        if (btn)  btn.textContent = '▶';
-      }
-    } catch(e){}
+  function initEtqPanels() {
+    ETQ_PANELS.forEach(function(cfg) {
+      var container = document.getElementById(cfg.containerId);
+      if (!container || container.dataset.etqInit === '1') return;
+      container.dataset.etqInit = '1';
+      container.innerHTML = buildEtqPainelHtml(cfg.ctx);
 
-    var f = document.getElementById('etq-paste-field');
-    if (f) {
-      f.addEventListener('keydown', function(e) {
-        if (e.key === 'Enter') { e.preventDefault(); etqImprimir(); }
-      });
-      // Se já houver algo digitado/restaurado pelo browser
-      if (f.value) etqParsePaste(f.value);
-    }
-  });
+      try {
+        var saved = localStorage.getItem(etqStorageKey(cfg.ctx));
+        var shouldCollapse = saved === '1' || (saved === null && cfg.defaultCollapsed);
+        if (shouldCollapse) {
+          var body = document.getElementById(etqId('etq-body-wrap', cfg.ctx));
+          var btn  = document.getElementById(etqToggleBtnId(cfg.ctx));
+          if (body) body.style.display = 'none';
+          if (btn)  btn.textContent = '▶';
+        }
+      } catch(e){}
+
+      var f = document.getElementById(etqId('etq-paste-field', cfg.ctx));
+      if (f) {
+        f.addEventListener('keydown', function(e) {
+          if (e.key === 'Enter') { e.preventDefault(); etqImprimir(cfg.ctx); }
+        });
+        if (f.value) etqParsePaste(f.value, cfg.ctx);
+      }
+    });
+  }
+
+  initEtqPanels();
+  document.addEventListener('DOMContentLoaded', initEtqPanels);
 })();
 </script>
 

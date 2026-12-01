@@ -3618,6 +3618,7 @@ function setView(v,btn){
     renderQualRegistros();
   }
   if(v==='relatorios')  { showRelRefreshBadge(); }
+  else if(typeof relScrapShowBars === 'function') { relScrapShowBars(false); }
   if(v==='pecas')       { renderPecasView(); }
   if(v==='solicitacoes'){ renderSolicitacoesDoDia(); }
   if(v==='maquinas-a')  { startMaquinasAListener(); renderMaquinasAView(); }
@@ -3690,7 +3691,7 @@ function setView(v,btn){
       }
       _relHidePlaceholder();
     if(relSubTab==='prod')        loadRelByDate().then(()=>renderRelatorios());
-    else if(relSubTab==='scrap')  { _syncGlobalToLocalFilters(); loadScrapByDate().then(()=>renderScrapRel()); }
+    else if(relSubTab==='scrap')  { _syncGlobalToLocalFilters(); loadScrapByDate().then(()=>renderScrapRel()); if(typeof relScrapShowBars==='function') relScrapShowBars(true); }
     else if(relSubTab==='modelo') renderModeloRel();
     else if(relSubTab==='reprov') _loadReprovByGlobalDate().then(()=>renderReprovRel());
     else if(relSubTab==='defeitos') _loadDefeitosByGlobalDate().then(()=>renderDefeitos());
@@ -5510,7 +5511,8 @@ async function confirmarInicio(){
     u._localRepDia   = u.repDia;
     u._lastWriteTs   = _writeTs;
     const rec={selb,uid:actionUid,name:u.name,pin:u.pin,code:u.code||'',local:u.local||'',sector:u.sector,
-      start:now.toLocaleTimeString('pt-BR'),end:now.toLocaleTimeString('pt-BR'),duracao:'00:00:00',status:'scrap',motivo,startEpoch:Date.now(),
+      start:now.toLocaleTimeString('pt-BR'),end:now.toLocaleTimeString('pt-BR'),duracao:'00:00:00',status:'scrap',motivo,
+      startEpoch:_writeTs,endEpoch:_writeTs,endDateKey:now.toDateString().replace(/ /g,'_'),ts:_writeTs,
       ...(osNum ? {osNum} : {})
     };
     const {key,dateKey}=await dbAddHistory(rec);
@@ -5522,7 +5524,11 @@ async function confirmarInicio(){
     await dbPatch('/users/'+actionUid, {repDia: u.repDia, _lastWriteTs: _writeTs});
     // ── FluxoLAB: remove SELB de todos os bolsões ao registrar SCRAP e registra no log ──
     fluxolabFinalizarSelb(selb, u.sector, 'scrap').catch(e => console.warn('[FluxoLAB] Erro ao remover SCRAP dos bolsões:', e));
-    closeModal('modal-selb'); updateSummary(); renderConsulta(); return;
+    closeModal('modal-selb'); updateSummary(); renderConsulta();
+    verificarPecasEntreguesScrap(selb, getEquipName(selb) || '', motivo).catch(e =>
+      console.warn('[ScrapRetorno] Erro ao consultar peças entregues:', e)
+    );
+    return;
   }
   // ── Verifica na fonte única (history) se já existe SELB 'running' (sem fim) deste operador ──
   const todayDkOrph = new Date().toDateString().replace(/ /g,'_');
@@ -6050,6 +6056,12 @@ async function confirmarFin(){
   if(currentUser && !currentUser.isAdmin && currentUser.id === actionUid &&
      document.getElementById('view-operador').classList.contains('active')){
     opRenderState(actionUid);
+  }
+  if(res === 'scrap' && selbParaMover){
+    const equipParaScrap = (h && h.equipamento) || (typeof getEquipName === 'function' ? getEquipName(selbParaMover) : '') || '';
+    verificarPecasEntreguesScrap(selbParaMover, equipParaScrap, motivo).catch(e =>
+      console.warn('[ScrapRetorno] Erro ao consultar peças entregues:', e)
+    );
   }
 
   } catch (err) {
@@ -7349,45 +7361,126 @@ function toggleAutoPrintPecas(checked){
 }
 
 function _htmlDocumentoImpressaoPeca(itens){
+  const list = Array.isArray(itens) ? itens.filter(Boolean) : [];
+  if(!list.length){
+    return '<!doctype html><html><head><meta charset="utf-8"><title>Etiqueta Peça</title></head><body></body></html>';
+  }
+  const esc = function(v){
+    return String(v || '—').replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]);
+    });
+  };
+
+  // Agrupa por SELB para consolidar todas as peças do mesmo SELB em UMA única etiqueta
+  const gruposMap = new Map();
+  list.forEach(function(p){
+    const key = String(p.selb || '_SEM_SELB').trim().toUpperCase();
+    if(!gruposMap.has(key)) gruposMap.set(key, []);
+    gruposMap.get(key).push(p);
+  });
+
   const css = `
     @page { size: 10cm 15cm; margin: 0; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     html, body { margin: 0; padding: 0; background: #fff; }
     .peca-etiq-label {
-      width: 10cm; height: 15cm; padding: 6mm; display: flex; flex-direction: column; gap: 3.5mm;
-      font-family: Arial, sans-serif; color: #111; border: 1px solid #111; page-break-after: always;
+      width: 10cm; height: 14.8cm; max-height: 14.8cm; padding: 4.5mm 5mm;
+      display: flex; flex-direction: column; gap: 2mm; overflow: hidden;
+      font-family: Arial, sans-serif; color: #111; border: 1px solid #111;
+      page-break-after: always; break-after: page;
+      page-break-inside: avoid; break-inside: avoid;
     }
-    .peca-etiq-label:last-child { page-break-after: auto; }
-    .peca-etiq-label .title { font-size: 11pt; font-weight: 800; letter-spacing: 1px; border-bottom: 1px solid #111; padding-bottom: 2mm; }
-    .peca-etiq-label .selb { font: bold 30pt monospace; letter-spacing: 2px; }
-    .peca-etiq-label .pessoa { font-size: 13pt; font-weight: 700; }
-    .peca-etiq-label .equip { font-size: 11pt; color: #333; min-height: 14pt; }
+    .peca-etiq-label:last-child { page-break-after: auto; break-after: auto; }
+    .peca-etiq-label .title { font-size: 10.5pt; font-weight: 800; letter-spacing: 0.6px; border-bottom: 1px solid #111; padding-bottom: 1.5mm; flex-shrink: 0; }
+    .peca-etiq-label .selb { font: bold 26pt monospace; letter-spacing: 1.5px; line-height: 1.05; flex-shrink: 0; }
+    .peca-etiq-label .pessoa { font-size: 11pt; font-weight: 700; line-height: 1.2; flex-shrink: 0; }
+    .peca-etiq-label .equip { font-size: 9.5pt; color: #333; line-height: 1.2; flex-shrink: 0; }
     .peca-etiq-label .peca-box {
-      border: 2px solid #111; border-radius: 4px; padding: 3mm; display: flex;
-      flex-direction: column; gap: 2mm; flex: 1;
+      border: 1.5px solid #111; border-radius: 4px; padding: 2.5mm 3mm;
+      display: flex; flex-direction: column; gap: 1.8mm; flex: 1; min-height: 0; overflow: hidden;
     }
-    .peca-etiq-label .peca-nome { font-size: 18pt; font-weight: 800; }
-    .peca-etiq-label .peca-obs  { font-size: 13pt; }
-    .peca-etiq-label small { font-size: 8pt; font-weight: 800; letter-spacing: .5px; display: block; margin-bottom: 1mm; }
-    .peca-etiq-label footer { font-size: 8pt; border-top: 1px solid #111; padding-top: 2mm; margin-top: auto; }
+    .peca-etiq-label .peca-nome { font-size: 17pt; font-weight: 800; line-height: 1.2; }
+    .peca-etiq-label .peca-obs { font-size: 12pt; line-height: 1.25; }
+    .peca-etiq-label small { font-size: 7.5pt; font-weight: 800; letter-spacing: .5px; display: block; margin-bottom: 0.5mm; }
+    .peca-items-list { display: flex; flex-direction: column; gap: 1.4mm; overflow: hidden; }
+    .peca-item { font-size: 10pt; line-height: 1.22; border-bottom: 0.5px dashed #bbb; padding-bottom: 1mm; }
+    .peca-item:last-child { border-bottom: none; padding-bottom: 0; }
+    .peca-item-nome { font-weight: 700; }
+    .peca-item-obs { color: #333; font-weight: 400; }
+    .peca-etiq-label[data-density="medium"] .peca-items-list { gap: 1mm; }
+    .peca-etiq-label[data-density="medium"] .peca-item { font-size: 8.6pt; line-height: 1.15; padding-bottom: 0.7mm; }
+    .peca-etiq-label[data-density="many"] .peca-items-list { gap: 0.7mm; }
+    .peca-etiq-label[data-density="many"] .peca-item { font-size: 7.5pt; line-height: 1.12; padding-bottom: 0.5mm; }
+    .peca-etiq-label[data-density="grid"] .peca-items-list {
+      display: grid; grid-template-columns: 1fr 1fr; column-gap: 2.5mm; row-gap: 0.8mm; align-content: start;
+    }
+    .peca-etiq-label[data-density="grid"] .peca-item { font-size: 7pt; line-height: 1.1; padding-bottom: 0.4mm; }
+    .peca-barcode-wrap { display: flex; flex-direction: column; align-items: center; padding-top: 1mm; flex-shrink: 0; }
+    .peca-barcode-wrap svg { width: 56mm; height: 9mm; display: block; }
+    .peca-etiq-label footer { font-size: 8pt; border-top: 1px solid #111; padding-top: 1.5mm; margin-top: auto; flex-shrink: 0; }
   `;
-  const body = itens.map(function(p){
-    const esc = function(v){ return String(v||'—').replace(/[&<>"']/g, function(c){ return({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]); }); };
-    const qtdTxt = (p.quantidade && p.quantidade > 1) ? ' &times; ' + p.quantidade : '';
-    const obsTxt = p.obs ? '<div class="peca-obs"><small>OBS</small>' + esc(p.obs) + '</div>' : '';
-    const ts = p.ts ? new Date(p.ts).toLocaleString('pt-BR') : '';
-    return '<div class="peca-etiq-label">'
-      + '<div class="title">🔩 SOLICITAÇÃO DE PEÇA</div>'
-      + '<div class="selb">' + esc(p.selb) + '</div>'
-      + '<div class="pessoa">' + esc(p.nome) + ' <span style="font-weight:400;font-size:11pt">· ' + esc(p.setor) + '</span></div>'
-      + '<div class="equip">' + esc(p.equipamento) + '</div>'
-      + '<div class="peca-box">'
-        + '<div class="peca-nome">' + esc(p.peca) + qtdTxt + '</div>'
-        + obsTxt
-      + '</div>'
-      + '<footer>' + esc(ts) + '</footer>'
+
+  function buildSelbBarcodeSvg(selbCode){
+    if(!selbCode || !/^[\x20-\x7E]+$/.test(selbCode) || typeof JsBarcode === 'undefined' || typeof document === 'undefined') return '';
+    try {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      JsBarcode(svg, selbCode, {
+        format: 'CODE128', displayValue: false, margin: 0,
+        width: 2, height: 60, background: 'transparent', lineColor: '#000'
+      });
+      const w = (svg.getAttribute('width') || '160').replace('px', '');
+      const h = (svg.getAttribute('height') || '60').replace('px', '');
+      svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+      svg.removeAttribute('width');
+      svg.removeAttribute('height');
+      svg.setAttribute('preserveAspectRatio', 'none');
+      return '<div class="peca-barcode-wrap">' + svg.outerHTML + '</div>';
+    } catch(e){
+      return '';
+    }
+  }
+
+  const body = [...gruposMap.values()].map(function(grupo){
+    const ordenado = grupo.slice().sort(function(a, b){ return (Number(a.ts) || 0) - (Number(b.ts) || 0); });
+    const ref = ordenado[ordenado.length - 1] || ordenado[0];
+    const selb = String(ref.selb || '').trim().toUpperCase();
+    const equip = (ordenado.find(function(x){ return x.equipamento; }) || {}).equipamento || '—';
+    const nomes = [...new Set(ordenado.map(function(x){ return x.nome; }).filter(Boolean))];
+    const setores = [...new Set(ordenado.map(function(x){ return x.setor; }).filter(Boolean))];
+    const pessoaTxt = esc(nomes.join(', ') || '—') + (setores.length ? ' <span style="font-weight:400;font-size:10pt">· ' + esc(setores.join(' / ')) + '</span>' : '');
+    const maxTs = ordenado.reduce(function(mx, x){ return Math.max(mx, Number(x.ts) || 0); }, 0);
+    const tsStr = maxTs ? new Date(maxTs).toLocaleString('pt-BR') : new Date().toLocaleString('pt-BR');
+    const n = ordenado.length;
+    const density = n === 1 ? 'single' : (n <= 6 ? 'few' : (n <= 12 ? 'medium' : (n <= 16 ? 'many' : 'grid')));
+    const title = n === 1 ? '🔩 SOLICITAÇÃO DE PEÇA' : ('🔩 SOLICITAÇÃO DE PEÇAS (' + n + ' itens)');
+
+    let boxContent = '';
+    if(n === 1){
+      const p = ordenado[0];
+      const qtdTxt = (p.quantidade && p.quantidade > 1) ? ' &times; ' + p.quantidade : '';
+      const obsTxt = p.obs ? '<div class="peca-obs"><small>OBS</small>' + esc(p.obs) + '</div>' : '';
+      boxContent = '<div class="peca-nome">' + esc(p.peca) + qtdTxt + '</div>' + obsTxt;
+    } else {
+      const linhas = ordenado.map(function(p, idx){
+        const qtdTxt = (p.quantidade && p.quantidade > 1) ? ' <strong>&times;' + p.quantidade + '</strong>' : '';
+        const obsTxt = p.obs ? ' <span class="peca-item-obs">— ' + esc(p.obs) + '</span>' : '';
+        return '<div class="peca-item"><b>' + (idx + 1) + '.</b> <span class="peca-item-nome">' + esc(p.peca) + '</span>' + qtdTxt + obsTxt + '</div>';
+      }).join('');
+      boxContent = '<small>PEÇAS SOLICITADAS</small><div class="peca-items-list">' + linhas + '</div>';
+    }
+
+    const barcodeHtml = n <= 18 ? buildSelbBarcodeSvg(selb) : '';
+    return '<div class="peca-etiq-label" data-density="' + density + '">'
+      + '<div class="title">' + title + '</div>'
+      + '<div class="selb">' + esc(selb) + '</div>'
+      + '<div class="pessoa">' + pessoaTxt + '</div>'
+      + '<div class="equip">' + esc(equip) + '</div>'
+      + '<div class="peca-box">' + boxContent + '</div>'
+      + barcodeHtml
+      + '<footer>Gerado: ' + esc(tsStr) + '</footer>'
     + '</div>';
   }).join('');
+
   return '<!doctype html><html><head><meta charset="utf-8"><title>Etiqueta Peça</title><style>' + css + '</style></head><body>' + body + '</body></html>';
 }
 
@@ -8947,16 +9040,23 @@ function _renderDevolucaoTabela(){
 
   tbody.innerHTML = registros.map((r, i) => {
     const dt  = r.registradoEm ? new Date(r.registradoEm).toLocaleString('pt-BR') : '—';
-    const cod = r.codigo ? `<span style="font-family:var(--mono);font-size:11px;background:var(--bg3);padding:2px 7px;border-radius:5px;border:1px solid var(--border)">${r.codigo}</span>` : '<span style="color:var(--muted)">—</span>';
-    const selb = r.selb ? `<span style="font-family:var(--mono);font-size:11px;color:#e879f9">${r.selb}</span>` : '<span style="color:var(--muted)">—</span>';
+    const cod = r.codigo ? `<span style="font-family:var(--mono);font-size:11px;background:var(--bg3);padding:2px 7px;border-radius:5px;border:1px solid var(--border)">${esc(r.codigo)}</span>` : '<span style="color:var(--muted)">—</span>';
+    const selb = r.selb ? `<span style="font-family:var(--mono);font-size:11px;color:#e879f9">${esc(r.selb)}</span>` : '<span style="color:var(--muted)">—</span>';
+    const syncBadge = r.pietroSync === 'ok'
+      ? '<div style="margin-top:4px"><span style="font-size:10px;font-weight:700;padding:1px 7px;border-radius:99px;background:rgba(61,214,140,.14);color:var(--accent2);border:1px solid rgba(61,214,140,.35)">Pietro ✓</span></div>'
+      : (r.pietroSync === 'pendente_rpc'
+        ? '<div style="margin-top:4px"><span style="font-size:10px;font-weight:700;padding:1px 7px;border-radius:99px;background:rgba(245,166,35,.14);color:var(--warn);border:1px solid rgba(245,166,35,.35)">Aguardando RPC Pietro</span></div>'
+        : (r.pietroSync === 'erro'
+          ? '<div style="margin-top:4px"><span style="font-size:10px;font-weight:700;padding:1px 7px;border-radius:99px;background:rgba(242,87,87,.14);color:var(--danger);border:1px solid rgba(242,87,87,.35)">Erro Pietro</span></div>'
+          : ''));
     return `
       <tr>
         <td style="color:var(--muted);font-size:11px;font-family:var(--mono)">${i + 1}</td>
-        <td style="font-weight:600;color:var(--text);max-width:180px">${r.nome || '—'}</td>
+        <td style="font-weight:600;color:var(--text);max-width:180px">${esc(r.nome || '—')}</td>
         <td>${cod}</td>
         <td style="text-align:center"><span style="background:rgba(34,211,238,.15);color:#22d3ee;border-radius:7px;font-family:var(--mono);font-size:12px;font-weight:700;padding:2px 10px">${r.quantidade || 1}</span></td>
         <td>${selb}</td>
-        <td style="max-width:220px;font-size:12px;color:var(--muted);white-space:pre-wrap;word-break:break-word">${esc(r.motivo || '—')}</td>
+        <td style="max-width:220px;font-size:12px;color:var(--muted);white-space:pre-wrap;word-break:break-word">${esc(r.motivo || '—')}${syncBadge}</td>
         <td style="font-size:12px">${r.registradoPor || '—'}</td>
         <td style="font-family:var(--mono);font-size:11px;color:var(--muted);white-space:nowrap">${dt}</td>
         <td>
@@ -11943,6 +12043,7 @@ async function _reloadCurrentRelSubTab(){
   } else if(tab === 'scrap'){
     await loadScrapByDate();
     renderScrapRel();
+    if(typeof relScrapShowBars === 'function') relScrapShowBars(true);
   } else if(tab === 'reprov'){
     await _loadReprovByGlobalDate();
     renderReprovRel();
@@ -13058,16 +13159,126 @@ function renderUsuarioRel(){
 
 let relSubTab='prod';
 
+// ════ AUTO-OCULTAR BARRA SUPERIOR NA TELA DE SCRAP APÓS 10s ════
+let _relScrapHideTimer = null;
+let _relScrapHoverRevealTimer = null;
+let _relScrapBarHovered = false;
+let _relScrapBarFocused = false;
+const REL_SCRAP_AUTOHIDE_MS = 10000;
+
+function _isRelScrapAutoHideContext(){
+  const view = document.getElementById('view-relatorios');
+  return Boolean(
+    view &&
+    view.classList.contains('active') &&
+    window._currentRelSubTab === 'scrap' &&
+    window._relFilterChosen
+  );
+}
+
+function _clearRelScrapTimers(){
+  if(_relScrapHideTimer){ clearTimeout(_relScrapHideTimer); _relScrapHideTimer = null; }
+  if(_relScrapHoverRevealTimer){ clearTimeout(_relScrapHoverRevealTimer); _relScrapHoverRevealTimer = null; }
+}
+
+function _syncRelScrapRevealBadge(){
+  const srcBadge = document.getElementById('rel-refresh-badge');
+  const dstBadge = document.getElementById('rel-scrap-reveal-badge');
+  if(!srcBadge || !dstBadge) return;
+  dstBadge.style.display = (srcBadge.style.display !== 'none') ? 'inline-flex' : 'none';
+}
+
+function _initRelScrapBarAutoHide(){
+  const bars = ['rel-global-date-bar', 'rel-subtabs-bar']
+    .map(id => document.getElementById(id))
+    .filter(Boolean);
+  if(!bars.length) return;
+  const refreshHover = () => {
+    _relScrapBarHovered = bars.some(el => typeof el.matches === 'function' && el.matches(':hover'));
+    if(_relScrapBarHovered){
+      if(_relScrapHideTimer){ clearTimeout(_relScrapHideTimer); _relScrapHideTimer = null; }
+    } else {
+      relScrapScheduleHide();
+    }
+  };
+  const refreshFocus = () => {
+    setTimeout(() => {
+      const active = document.activeElement;
+      const isEditingInput = Boolean(active && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName));
+      _relScrapBarFocused = Boolean(isEditingInput && bars.some(el => el.contains(active)));
+      if(_relScrapBarFocused){
+        if(_relScrapHideTimer){ clearTimeout(_relScrapHideTimer); _relScrapHideTimer = null; }
+      } else {
+        relScrapScheduleHide();
+      }
+    }, 0);
+  };
+  bars.forEach(bar => {
+    if(bar.dataset && bar.dataset.scrapAutohideBound === '1') return;
+    if(bar.dataset) bar.dataset.scrapAutohideBound = '1';
+    bar.addEventListener('mouseenter', refreshHover);
+    bar.addEventListener('mouseleave', refreshHover);
+    bar.addEventListener('focusin', refreshFocus);
+    bar.addEventListener('focusout', refreshFocus);
+    bar.addEventListener('input', () => relScrapScheduleHide());
+    bar.addEventListener('click', () => relScrapScheduleHide());
+  });
+}
+
+function relScrapScheduleHide(){
+  _initRelScrapBarAutoHide();
+  if(_relScrapHideTimer){ clearTimeout(_relScrapHideTimer); _relScrapHideTimer = null; }
+  if(!_isRelScrapAutoHideContext()) return;
+  if(_relScrapBarHovered || _relScrapBarFocused) return;
+  _relScrapHideTimer = setTimeout(() => {
+    _relScrapHideTimer = null;
+    if(!_isRelScrapAutoHideContext() || _relScrapBarHovered || _relScrapBarFocused) return;
+    const view = document.getElementById('view-relatorios');
+    if(view){
+      _syncRelScrapRevealBadge();
+      view.classList.add('rel-scrap-bars-hidden');
+    }
+  }, REL_SCRAP_AUTOHIDE_MS);
+}
+
+function relScrapShowBars(scheduleAgain){
+  _initRelScrapBarAutoHide();
+  if(_relScrapHoverRevealTimer){ clearTimeout(_relScrapHoverRevealTimer); _relScrapHoverRevealTimer = null; }
+  const view = document.getElementById('view-relatorios');
+  if(view) view.classList.remove('rel-scrap-bars-hidden');
+  if(scheduleAgain && _isRelScrapAutoHideContext()){
+    relScrapScheduleHide();
+  } else if(!_isRelScrapAutoHideContext()){
+    _clearRelScrapTimers();
+  }
+}
+
+function _relScrapRevealHoverIn(){
+  if(_relScrapHoverRevealTimer) clearTimeout(_relScrapHoverRevealTimer);
+  _relScrapHoverRevealTimer = setTimeout(() => {
+    _relScrapHoverRevealTimer = null;
+    relScrapShowBars(true);
+  }, 120);
+}
+
+function _relScrapRevealHoverOut(){
+  if(_relScrapHoverRevealTimer){ clearTimeout(_relScrapHoverRevealTimer); _relScrapHoverRevealTimer = null; }
+}
+
+document.addEventListener('DOMContentLoaded', _initRelScrapBarAutoHide);
+
 // ════ REFRESH BADGE — relatórios ════
 // Em vez de redesenhar a cada update do Supabase (que pisca a tela),
 // mostra um badge discreto. O usuário clica quando quiser atualizar.
 function showRelRefreshBadge(){
   const badge = document.getElementById('rel-refresh-badge');
   if(badge) badge.style.display = 'block';
+  _syncRelScrapRevealBadge();
 }
 function hideRelRefreshBadge(){
   const badge = document.getElementById('rel-refresh-badge');
   if(badge) badge.style.display = 'none';
+  _syncRelScrapRevealBadge();
 }
 function refreshRelatorios(){
   hideRelRefreshBadge();
@@ -13076,7 +13287,7 @@ function refreshRelatorios(){
     _relHistoryCache = null;
     loadRelByDate().then(()=>renderRelatorios());
   } else if(relSubTab==='pedido') { /* nada a recarregar */ }
-  else if(relSubTab==='scrap')  { loadScrapByDate().then(()=>renderScrapRel()); }
+  else if(relSubTab==='scrap')  { loadScrapByDate().then(()=>renderScrapRel()); relScrapShowBars(true); }
   else if(relSubTab==='modelo') renderModeloRel();
   else if(relSubTab==='usuario') { _usuarioAllRecs = null; _loadUsuarioByGlobalDate().then(()=>renderUsuarioRel()); }
   else if(relSubTab==='reprov') _loadReprovByGlobalDate().then(()=>renderReprovRel());
@@ -13098,6 +13309,9 @@ function setRelSubTab(tab){
   hideRelRefreshBadge();
   relSubTab=tab;
   window._currentRelSubTab = tab; // rastreia para o filtro global
+  if(tab !== 'scrap' || !window._relFilterChosen){
+    relScrapShowBars(false);
+  }
   document.getElementById('relview-prod').style.display    = tab==='prod'    ? 'block':'none';
   document.getElementById('relview-pedido').style.display = tab==='pedido' ? 'block':'none';
   document.getElementById('relview-scrap').style.display  = tab==='scrap'  ? 'block':'none';
@@ -13127,10 +13341,10 @@ function setRelSubTab(tab){
   });
 
   const btnDireto = document.getElementById('btn-registrar-scrap-direto');
-  if(btnDireto){
-    const isDesMemOrAdmin = currentUser && (currentUser.isAdmin || currentUser.sector === 'DESMEMBRAMENTO');
-    btnDireto.style.display = (tab === 'scrap' && isDesMemOrAdmin) ? 'block' : 'none';
-  }
+  const ctaWrapDireto = document.getElementById('scrap-registrar-cta-wrap');
+  const showDireto = Boolean(tab === 'scrap' && currentUser && (currentUser.isAdmin || currentUser.sector === 'DESMEMBRAMENTO'));
+  if(ctaWrapDireto) ctaWrapDireto.style.display = showDireto ? 'flex' : 'none';
+  if(btnDireto)     btnDireto.style.display     = showDireto ? 'inline-flex' : 'none';
 
   // Garante filtro global inicializado
   initGlobalDateFilter();
@@ -13157,8 +13371,10 @@ function setRelSubTab(tab){
   } else if(tab==='scrap'){
     const b=document.getElementById('reltab-scrap');
     if(b){ b.style.background='var(--purple)'; b.style.color='#fff'; b.style.border='none'; }
+    _scrapSort = { col: 'date', dir: 'desc' };
     _syncGlobalToLocalFilters();
     loadScrapByDate().then(()=>renderScrapRel());
+    relScrapShowBars(true);
   } else if(tab==='modelo'){
     const b=document.getElementById('reltab-modelo');
     if(b){ b.style.background='var(--accent2)'; b.style.color='#000'; b.style.border='none'; }
@@ -14467,6 +14683,9 @@ async function excluirRegistroScrap(docId, dateKey, selb, operador) {
     // Remove também do array em memória
     const idx = history.findIndex(h => h._docId === docId && h._dateKey === dateKey);
     if(idx >= 0) history.splice(idx, 1);
+    if(Array.isArray(_scrapAllRecs)){
+      _scrapAllRecs = _scrapAllRecs.filter(h => !(h._docId === docId && h._dateKey === dateKey));
+    }
     
     alert('✅ Registro SCRAP excluído com sucesso.');
     renderScrapRel();
@@ -14474,6 +14693,33 @@ async function excluirRegistroScrap(docId, dateKey, selb, operador) {
     console.error('Erro ao excluir SCRAP:', e);
     alert('❌ Erro ao excluir registro: ' + e.message);
   }
+}
+
+function _decodePushKeyTs(id){
+  if(typeof id !== 'string' || id.length < 8) return 0;
+  const CHARS = '-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz';
+  let ts = 0;
+  for(let i = 0; i < 8; i++){
+    const idx = CHARS.indexOf(id.charAt(i));
+    if(idx < 0) return 0;
+    ts = ts * 64 + idx;
+  }
+  return ts;
+}
+
+function _scrapRecencyEpoch(h){
+  const base = Number(h.endEpoch) || Number(h.ts) || Number(h.startEpoch) || 0;
+  // Registros diretos antigos gravavam 12:00:00 fixo no mesmo dia; usa o timestamp real do _docId quando disponível.
+  if(h._direto && h._docId && h.startEpoch && h.startEpoch === h.endEpoch){
+    const d = new Date(h.startEpoch);
+    if(d.getHours() === 12 && d.getMinutes() === 0 && d.getSeconds() === 0 && d.getMilliseconds() === 0){
+      const pushTs = _decodePushKeyTs(h._docId);
+      if(pushTs > 0 && new Date(pushTs).toDateString() === d.toDateString()){
+        return pushTs;
+      }
+    }
+  }
+  return base;
 }
 
 function renderScrapRel(){
@@ -14502,14 +14748,14 @@ function renderScrapRel(){
       <div class="slbl" style="color:#f5a623">Desmembramento</div>
       <div class="sval" style="color:#f5a623">${allDesmem.length}</div>
     </div>` : ''}
-    <div class="sum-card"><div class="slbl">Tempo total gasto</div><div class="sval" style="color:var(--danger);font-size:18px">${fmt(totalScrapSec)}</div></div>
-    <div class="sum-card"><div class="slbl">Tempo médio por SCRAP</div><div class="sval" style="color:var(--warn);font-size:18px">${avgScrapSec?fmt(avgScrapSec):'—'}</div></div>
-    <div class="sum-card"><div class="slbl">Maior tempo em SCRAP</div><div class="sval" style="color:var(--danger);font-size:18px">${maxScrapSec?fmt(maxScrapSec):'—'}</div></div>
-    <div class="sum-card"><div class="slbl">Maior descartante</div><div class="sval" style="font-size:14px;color:var(--danger)">${topUser?topUser[0]+' ('+topUser[1]+')':'—'}</div></div>`;
+    <div class="sum-card"><div class="slbl">Tempo total gasto</div><div class="sval" style="color:var(--danger)">${fmt(totalScrapSec)}</div></div>
+    <div class="sum-card"><div class="slbl">Tempo médio por SCRAP</div><div class="sval" style="color:var(--warn)">${avgScrapSec?fmt(avgScrapSec):'—'}</div></div>
+    <div class="sum-card"><div class="slbl">Maior tempo em SCRAP</div><div class="sval" style="color:var(--danger)">${maxScrapSec?fmt(maxScrapSec):'—'}</div></div>
+    <div class="sum-card"><div class="slbl">Maior descartante</div><div class="sval" style="color:var(--danger)">${topUser?topUser[0]+' ('+topUser[1]+')':'—'}</div></div>`;
   const tbody=document.getElementById('scrap-body');
   if(!all.length){ tbody.innerHTML=`<tr><td colspan="10" class="empty">Nenhum SCRAP registrado.</td></tr>`; return; }
   const _colValScrap = (h, col) => {
-    if(col==='date')   return h.startEpoch||0;
+    if(col==='date')   return _scrapRecencyEpoch(h);
     if(col==='start')  return h.start||'';
     if(col==='name')   return (h.name||'').toLowerCase();
     if(col==='sector') return (h.sector||'').toLowerCase();
@@ -14523,8 +14769,16 @@ function renderScrapRel(){
   const sorted = [...all].sort((a,b)=>{
     const va = _colValScrap(a, _scrapSort.col);
     const vb = _colValScrap(b, _scrapSort.col);
-    if(typeof va==='string') return _scrapSort.dir==='asc' ? va.localeCompare(vb) : vb.localeCompare(va);
-    return _scrapSort.dir==='asc' ? va-vb : vb-va;
+    const cmp = typeof va==='string'
+      ? (_scrapSort.dir==='asc' ? va.localeCompare(vb) : vb.localeCompare(va))
+      : (_scrapSort.dir==='asc' ? va-vb : vb-va);
+    if(cmp !== 0) return cmp;
+    const ta = _scrapRecencyEpoch(a);
+    const tb = _scrapRecencyEpoch(b);
+    if(tb !== ta) return tb - ta;
+    const ida = a._docId || '';
+    const idb = b._docId || '';
+    return idb > ida ? 1 : (idb < ida ? -1 : 0);
   });
   _applySortIndicators('scrap-thead', _scrapSort.col, _scrapSort.dir);
   tbody.innerHTML=sorted.map(h=>{
@@ -20402,10 +20656,13 @@ async function confirmarScrapDireto(){
   err.textContent = '';
   
   try {
-    const [y,m,d] = data.split('-');
-    const dt = new Date(y, m-1, d, 12, 0, 0);
+    const [y,m,d] = data.split('-').map(Number);
+    const nowDate = new Date();
+    const nowTs = nowDate.getTime();
+    const dt = new Date(y, m-1, d, nowDate.getHours(), nowDate.getMinutes(), nowDate.getSeconds(), nowDate.getMilliseconds());
     const ts = dt.getTime();
     const dateKey = dt.toDateString().replace(/ /g,'_');
+    const todayDk = nowDate.toDateString().replace(/ /g,'_');
     
     const uid = currentUser ? currentUser.id : 'direto';
     
@@ -20426,7 +20683,7 @@ async function confirmarScrapDireto(){
       endEpoch: ts,
       endDateKey: dateKey,
       status: 'scrap',
-      ts: ts,
+      ts: nowTs,
       _direto: true
     };
 
@@ -20435,10 +20692,10 @@ async function confirmarScrapDireto(){
     // silencioso e o registro some ao recarregar.
     const key = await dbPush('/history/'+dateKey, rec);
     if(!key) throw new Error('Falha ao gravar registro no banco.');
-    // Atualiza cache local imediatamente para refletir sem esperar realtime
-    if(typeof history !== 'undefined' && Array.isArray(history)){
+    // Atualiza cache local imediatamente no topo (se for de hoje) para refletir sem esperar realtime
+    if(dateKey === todayDk && typeof history !== 'undefined' && Array.isArray(history)){
       if(!history.find(h => h._docId === key)){
-        history.push({ ...rec, _docId: key, _dateKey: dateKey });
+        history.unshift({ ...rec, _docId: key, _dateKey: dateKey });
       }
     }
 
@@ -20451,7 +20708,14 @@ async function confirmarScrapDireto(){
     }
 
     if(window._currentRelSubTab === 'scrap') {
+      _scrapSort = { col: 'date', dir: 'desc' };
       loadScrapByDate().then(()=>renderScrapRel());
+    }
+    closeModal('modal-scrap-direto');
+    if(selb){
+      verificarPecasEntreguesScrap(selb, equip, motivo).catch(e =>
+        console.warn('[ScrapRetorno] Erro ao consultar peças entregues:', e)
+      );
     }
   } catch(e) {
     err.textContent = 'Erro: ' + e.message;
@@ -20459,7 +20723,371 @@ async function confirmarScrapDireto(){
   } finally {
     window._submittingSelb = false;
     const btn = document.querySelector('#modal-scrap-direto button[onclick="confirmarScrapDireto()"]');
-    if(btn) { btn.disabled = false; btn.innerHTML = '🗑️ Descartar e Finalizar'; }
+    if(btn) { btn.disabled = false; btn.innerHTML = txtOriginal || '🗑️ Confirmar SCRAP'; }
+  }
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// INTEGRAÇÃO PIETRO & POPUP DE PEÇAS ENTREGUES AO REGISTRAR SCRAP
+// ────────────────────────────────────────────────────────────────────────
+// Para ativar o crédito automático de saldo no Supabase do Pietro quando o
+// usuário clicar em "Retorno Estoque":
+//   1) Peça ao Pietro para criar a RPC de entrada/retorno no Supabase dele
+//      (ex.: 'registrar_retorno_integracao') aceitando:
+//      { p_code, p_qty, p_selb, p_setor, p_motivo }
+//   2) Preencha `rpcName` abaixo com o nome exato da função criada.
+// Enquanto `rpcName` estiver `null`, o retorno é gravado internamente em
+// `/devolucoes` e marcado na solicitação, mantendo status pendente para o Pietro.
+// ════════════════════════════════════════════════════════════════════════
+const PIETRO_RETORNO_CFG = {
+  rpcName: null, // ex.: 'registrar_retorno_integracao'
+  url: ['https://idpmr','jjalhnpsxpfug','ph.supabase.co'].join(''),
+  anonKey: ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6','ImlkcG1yamphbGhucHN4cGZ1Z3BoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzc2NjU2N','jcsImV4cCI6MjA5MzI0MTY2N30.L4hV7YM9yjdOOW9zBl84L-1si2DU8nBI3J1WgmW02lY'].join(''),
+};
+window.PIETRO_RETORNO_CFG = PIETRO_RETORNO_CFG;
+
+let _mspeEstado = { selb: '', equip: '', motivoScrap: '', itens: [] };
+
+function _normalizarSetorPietro(raw){
+  const s = String(raw || '').toUpperCase().trim();
+  if(s.includes('REMANU')) return 'REMANU';
+  if(s.includes('3D'))     return '3D';
+  return 'LAB';
+}
+
+async function _chamarPietroRetornoEstoque({ code, qty, selb, setor, motivo }){
+  const rpc = (PIETRO_RETORNO_CFG.rpcName || '').trim();
+  if(!rpc) return { synced: false, pendingConfig: true };
+  const payload = {
+    p_code:   String(code || '').trim().toUpperCase(),
+    p_qty:    Math.max(1, parseInt(qty, 10) || 1),
+    p_selb:   String(selb || '').trim().toUpperCase(),
+    p_setor:  _normalizarSetorPietro(setor),
+    p_motivo: String(motivo || 'Retorno estoque (SCRAP)').trim()
+  };
+  const res = await fetch(PIETRO_RETORNO_CFG.url + '/rest/v1/rpc/' + encodeURIComponent(rpc), {
+    method: 'POST',
+    headers: {
+      'apikey': PIETRO_RETORNO_CFG.anonKey,
+      'Authorization': 'Bearer ' + PIETRO_RETORNO_CFG.anonKey,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(payload)
+  });
+  let data = null;
+  try { data = await res.json(); } catch(_){}
+  if(!res.ok || (data && data.success === false)){
+    const msg = (data && (data.message || data.error || data.hint)) || ('HTTP ' + res.status);
+    throw new Error(msg);
+  }
+  return { synced: true, data };
+}
+
+async function _buscarPecasEntreguesSelb(selb){
+  const selbNorm = String(selb || '').trim().toUpperCase();
+  if(!selbNorm) return [];
+  const byId = new Map();
+
+  if(typeof _supa !== 'undefined' && _supa){
+    try {
+      const { data, error } = await _supa
+        .from('solicitacoes_pecas')
+        .select('id, raw, selb, equipamento, peca, quantidade, obs, uid, nome, setor, ts, lida')
+        .ilike('selb', selbNorm)
+        .order('ts', { ascending: false })
+        .limit(100);
+      if(!error && Array.isArray(data)){
+        data.forEach(r => {
+          const rawObj = (r.raw && typeof r.raw === 'object') ? r.raw : {};
+          const item = {
+            ...rawObj,
+            id: r.id,
+            selb: String(rawObj.selb || r.selb || selbNorm).trim().toUpperCase(),
+            equipamento: rawObj.equipamento || r.equipamento || '',
+            peca: rawObj.peca || r.peca || 'Peça',
+            quantidade: Math.max(1, parseInt(rawObj.quantidade || r.quantidade, 10) || 1),
+            obs: rawObj.obs || r.obs || '',
+            uid: rawObj.uid || r.uid || '',
+            nome: rawObj.nome || r.nome || '—',
+            setor: rawObj.setor || r.setor || '',
+            ts: Number(rawObj.ts || r.ts || 0),
+            lida: Boolean(rawObj.lida !== undefined ? rawObj.lida : r.lida)
+          };
+          byId.set(r.id, item);
+        });
+      }
+    } catch(eDb){
+      console.warn('[ScrapRetorno] Erro ao consultar solicitacoes_pecas:', eDb);
+    }
+  }
+
+  Object.entries(_solicitacoesPecas || {}).forEach(([id, p]) => {
+    if(!p || String(p.selb || '').trim().toUpperCase() !== selbNorm) return;
+    if(byId.has(id)) return;
+    const isTempDup = String(id).startsWith('temp_') && [...byId.values()].some(
+      ex => ex.peca === p.peca && Number(ex.ts || 0) === Number(p.ts || 0)
+    );
+    if(!isTempDup) byId.set(id, { ...p, id, selb: selbNorm });
+  });
+
+  const devCacheVals = Object.values(typeof _devolucaoCache !== 'undefined' && _devolucaoCache ? _devolucaoCache : {});
+  return [...byId.values()]
+    .filter(it => {
+      if(it.tipo === 'cadastro_selb') return false;
+      if(it.cancelada || it.removida) return false;
+      if(it.lida !== true) return false;
+      if(it._retornoEstoque && it._retornoEstoque.devolvido) return false;
+      if(it.id && devCacheVals.some(d => d && d.solicitacaoId === it.id)) return false;
+      return true;
+    })
+    .sort((a, b) => (Number(b.entregueTs || b.ts || 0)) - (Number(a.entregueTs || a.ts || 0)));
+}
+
+async function mspeBuscarCodigoPeca(idx){
+  const inp = document.getElementById('mspe-cod-' + idx);
+  const info = document.getElementById('mspe-cod-nome-' + idx);
+  if(!inp || !info) return;
+  const code = inp.value.trim().toUpperCase();
+  if(!code){ info.textContent = ''; return; }
+  info.style.color = 'var(--muted)';
+  info.textContent = '🔎 Consultando código no Pietro...';
+  try {
+    const nome = (typeof _pietroBuscarNomePeca === 'function') ? await _pietroBuscarNomePeca(code) : null;
+    if(nome){
+      info.style.color = 'var(--accent2)';
+      info.textContent = '✓ ' + nome;
+    } else {
+      info.style.color = 'var(--warn)';
+      info.textContent = '⚠ Código não encontrado na tabela parts do Pietro.';
+    }
+  } catch(e){
+    info.style.color = 'var(--danger)';
+    info.textContent = '✕ Falha ao consultar código no Pietro.';
+  }
+}
+
+async function verificarPecasEntreguesScrap(selb, equip, motivoScrap){
+  const itens = await _buscarPecasEntreguesSelb(selb);
+  if(!itens.length) return [];
+
+  const selbNorm = String(selb || '').trim().toUpperCase();
+  const equipNome = equip || (typeof getEquipName === 'function' ? getEquipName(selbNorm) : '') || itens[0].equipamento || '';
+  _mspeEstado = { selb: selbNorm, equip: equipNome, motivoScrap: motivoScrap || '', itens };
+
+  const subEl = document.getElementById('mspe-sub');
+  if(subEl){
+    subEl.textContent = `SELB ${selbNorm}${equipNome ? ' · ' + equipNome : ''} — ${itens.length} peça(s) já entregue(s) encontrada(s)`;
+  }
+
+  const banner = document.getElementById('mspe-pietro-banner');
+  if(banner){
+    if(PIETRO_RETORNO_CFG.rpcName){
+      banner.style.cssText = 'font-size:11.5px;line-height:1.45;border-radius:10px;padding:9px 12px;margin-bottom:12px;background:rgba(61,214,140,.1);border:1px solid rgba(61,214,140,.35);color:var(--accent2)';
+      banner.innerHTML = '✅ <b>Integração ativa:</b> ao confirmar <b>Retorno Estoque</b>, o saldo será devolvido no sistema do Pietro e registrado em <b>Garantia → Devolução</b>.';
+    } else {
+      banner.style.cssText = 'font-size:11.5px;line-height:1.45;border-radius:10px;padding:9px 12px;margin-bottom:12px;background:rgba(245,166,35,.1);border:1px solid rgba(245,166,35,.35);color:var(--warn)';
+      banner.innerHTML = 'ℹ️ <b>Retorno interno ativo:</b> o retorno será registrado em <b>Garantia → Devolução</b> no LabTech. A volta automática do saldo no sistema do Pietro será ativada assim que a RPC de retorno do Pietro for configurada.';
+    }
+  }
+
+  const listaEl = document.getElementById('mspe-lista');
+  if(listaEl){
+    listaEl.innerHTML = itens.map((it, idx) => {
+      const refTs = Number(it.entregueTs || it.ts || 0);
+      const dtStr = refTs ? new Date(refTs).toLocaleDateString('pt-BR', { day:'2-digit', month:'2-digit' }) + ' ' + new Date(refTs).toLocaleTimeString('pt-BR', { hour:'2-digit', minute:'2-digit' }) : '—';
+      const codPre = String(it.codigoBipe || (it._supabaseBaixa && it._supabaseBaixa.payload && it._supabaseBaixa.payload.p_code) || '').trim().toUpperCase();
+      const baixadoPietro = Boolean(it._supabaseBaixa && it._supabaseBaixa.ok);
+      const badgePietro = baixadoPietro
+        ? '<span style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(61,214,140,.14);color:var(--accent2);border:1px solid rgba(61,214,140,.35)">Baixado no Pietro</span>'
+        : '<span style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(148,163,184,.12);color:var(--muted);border:1px solid var(--border2)">Entregue s/ baixa auto</span>';
+      return `
+        <div id="mspe-card-${idx}" style="background:var(--bg3);border:1px solid var(--border2);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;align-items:flex-start;gap:10px;justify-content:space-between">
+            <label style="display:flex;align-items:flex-start;gap:9px;cursor:pointer;flex:1;min-width:0">
+              <input type="checkbox" id="mspe-chk-${idx}" checked style="margin-top:2px;width:16px;height:16px;accent-color:#22d3ee;cursor:pointer;flex-shrink:0">
+              <div style="min-width:0">
+                <div style="font-weight:700;font-size:13px;color:var(--warn)">${esc(it.peca || 'Peça')} <span style="color:var(--muted);font-weight:500">· Qtd orig: ${it.quantidade || 1}</span></div>
+                <div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(it.nome || '—')}${it.setor ? ' (' + esc(it.setor) + ')' : ''} · ${dtStr}</div>
+                ${it.obs ? `<div style="font-size:11px;color:var(--muted);font-style:italic;margin-top:2px">"${esc(it.obs)}"</div>` : ''}
+              </div>
+            </label>
+            <div style="flex-shrink:0">${badgePietro}</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <div style="flex:1;min-width:180px;display:flex;gap:5px;align-items:center">
+              <input class="inp" id="mspe-cod-${idx}" value="${esc(codPre)}" placeholder="Código da peça (bipe ou digite)" maxlength="80"
+                oninput="this.value=this.value.toUpperCase()"
+                onkeydown="if(event.key==='Enter'){event.preventDefault();mspeBuscarCodigoPeca(${idx});}"
+                style="margin:0;flex:1;font-size:12px;padding:7px 10px;text-transform:uppercase">
+              <button type="button" onclick="mspeBuscarCodigoPeca(${idx})" title="Consultar código no Pietro"
+                style="background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.35);border-radius:8px;color:#22d3ee;font-size:12px;padding:7px 10px;cursor:pointer">🔎</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <span style="font-size:11px;color:var(--muted);font-weight:600">Qtd:</span>
+              <input class="inp" id="mspe-qtd-${idx}" type="number" min="1" max="999" value="${Math.max(1, parseInt(it.quantidade, 10) || 1)}"
+                style="margin:0;width:68px;text-align:center;font-size:12px;padding:7px 6px">
+            </div>
+          </div>
+          <div id="mspe-cod-nome-${idx}" style="font-size:11px;min-height:0"></div>
+          <div id="mspe-st-${idx}" style="font-size:11.5px;font-weight:600;display:none"></div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  const errEl = document.getElementById('mspe-err');
+  if(errEl) errEl.textContent = '';
+  const btnConf = document.getElementById('btn-mspe-confirmar');
+  if(btnConf){ btnConf.disabled = false; btnConf.style.display = ''; btnConf.innerHTML = '↩️ Retorno Estoque'; }
+  const btnFech = document.getElementById('btn-mspe-fechar');
+  if(btnFech) btnFech.textContent = 'Ignorar / Fechar';
+
+  document.getElementById('modal-scrap-pecas-entregues')?.classList.remove('hidden');
+  return itens;
+}
+
+async function confirmarRetornoEstoqueScrap(){
+  const errEl = document.getElementById('mspe-err');
+  const btnConf = document.getElementById('btn-mspe-confirmar');
+  const btnFech = document.getElementById('btn-mspe-fechar');
+  if(errEl) errEl.textContent = '';
+
+  const itens = _mspeEstado.itens || [];
+  const selecionados = [];
+  itens.forEach((it, idx) => {
+    const chk = document.getElementById('mspe-chk-' + idx);
+    if(chk && chk.checked && !chk.disabled){
+      const cod = (document.getElementById('mspe-cod-' + idx)?.value || '').trim().toUpperCase();
+      const qtd = Math.max(1, parseInt(document.getElementById('mspe-qtd-' + idx)?.value, 10) || 1);
+      selecionados.push({ it, idx, cod, qtd });
+    }
+  });
+
+  if(!selecionados.length){
+    if(errEl) errEl.textContent = 'Selecione ao menos uma peça para retorno ao estoque.';
+    return;
+  }
+
+  if(PIETRO_RETORNO_CFG.rpcName){
+    const semCod = selecionados.find(s => !s.cod);
+    if(semCod){
+      if(errEl) errEl.textContent = `Informe ou bipe o código da peça "${semCod.it.peca}" para subir o saldo no sistema do Pietro.`;
+      document.getElementById('mspe-cod-' + semCod.idx)?.focus();
+      return;
+    }
+  }
+
+  if(btnConf){ btnConf.disabled = true; btnConf.innerHTML = '⏳ Processando retorno...'; }
+
+  let sucessos = 0;
+  let erros = 0;
+
+  for(const entry of selecionados){
+    const { it, idx, cod, qtd } = entry;
+    const stEl = document.getElementById('mspe-st-' + idx);
+    const motivoDev = `Retorno estoque (SCRAP${_mspeEstado.motivoScrap ? ': ' + _mspeEstado.motivoScrap : ''})`;
+
+    try {
+      let pietroRes = { synced: false, pendingConfig: true };
+      let pietroErro = null;
+      try {
+        pietroRes = await _chamarPietroRetornoEstoque({
+          code: cod,
+          qty: qtd,
+          selb: _mspeEstado.selb,
+          setor: it.setor,
+          motivo: motivoDev
+        });
+      } catch(eP){
+        pietroErro = eP && eP.message ? eP.message : String(eP);
+        throw new Error('Pietro: ' + pietroErro);
+      }
+
+      const pietroSyncStatus = pietroRes.synced ? 'ok' : (pietroRes.pendingConfig ? 'pendente_rpc' : 'erro');
+      const devPayload = {
+        nome: it.peca || 'Peça',
+        codigo: cod || '',
+        selb: _mspeEstado.selb,
+        motivo: motivoDev,
+        quantidade: qtd,
+        registradoPor: (currentUser && currentUser.name) || 'Sistema',
+        registradoEm: Date.now(),
+        solicitacaoId: it.id || null,
+        pietroSync: pietroSyncStatus
+      };
+
+      let devKey = null;
+      if(typeof _db !== 'undefined' && _db){
+        const ref = await _db.ref('/devolucoes').push(devPayload);
+        devKey = ref && ref.key ? ref.key : null;
+        if(devKey && typeof _devolucaoCache === 'object' && _devolucaoCache !== null){
+          _devolucaoCache[devKey] = devPayload;
+        }
+      }
+
+      const retornoMeta = {
+        devolvido: true,
+        pietroSynced: Boolean(pietroRes.synced),
+        pietroStatus: pietroSyncStatus,
+        ts: Date.now(),
+        codigo: cod || '',
+        quantidade: qtd,
+        devolucaoId: devKey,
+        por: (currentUser && currentUser.name) || 'Sistema'
+      };
+
+      if(it.id && !String(it.id).startsWith('temp_') && typeof _supa !== 'undefined' && _supa){
+        const rawBase = _solicitacoesPecas[it.id] || it;
+        const { id: _dropId, ...rawClean } = rawBase;
+        const rawUpdated = { ...rawClean, _retornoEstoque: retornoMeta };
+        const { error: upErr } = await _supa.from('solicitacoes_pecas').update({ raw: rawUpdated }).eq('id', it.id);
+        if(upErr) console.warn('[ScrapRetorno] Aviso ao atualizar solicitacoes_pecas:', upErr.message || upErr);
+      }
+      if(it.id && _solicitacoesPecas[it.id]){
+        _solicitacoesPecas[it.id]._retornoEstoque = retornoMeta;
+      }
+
+      // Desabilita controles do item já processado para evitar duplicidade
+      const chkEl = document.getElementById('mspe-chk-' + idx);
+      const codEl = document.getElementById('mspe-cod-' + idx);
+      const qtdEl = document.getElementById('mspe-qtd-' + idx);
+      if(chkEl) chkEl.disabled = true;
+      if(codEl) codEl.disabled = true;
+      if(qtdEl) qtdEl.disabled = true;
+
+      if(stEl){
+        stEl.style.display = 'block';
+        stEl.style.color = pietroRes.synced ? 'var(--accent2)' : '#22d3ee';
+        stEl.textContent = pietroRes.synced
+          ? '✅ Saldo devolvido no Pietro e registrado em Devoluções!'
+          : '✅ Registrado em Devoluções (aguardando RPC do Pietro para subir saldo).';
+      }
+      sucessos++;
+    } catch(errItem){
+      erros++;
+      console.error('[ScrapRetorno] Falha no item:', it, errItem);
+      if(stEl){
+        stEl.style.display = 'block';
+        stEl.style.color = 'var(--danger)';
+        stEl.textContent = '❌ Erro: ' + (errItem.message || errItem);
+      }
+    }
+  }
+
+  if(typeof renderDevolucaoView === 'function'){
+    const abaDev = document.getElementById('garview-devolucao');
+    if(abaDev && abaDev.style.display !== 'none') renderDevolucaoView();
+  }
+  if(document.getElementById('view-solicitacoes')?.classList.contains('active') && typeof renderSolicitacoesDoDia === 'function'){
+    renderSolicitacoesDoDia();
+  }
+
+  if(erros === 0 && sucessos > 0){
+    if(btnConf) btnConf.style.display = 'none';
+    if(btnFech) btnFech.textContent = '✅ Concluir / Fechar';
+  } else {
+    if(btnConf){ btnConf.disabled = false; btnConf.innerHTML = '↩️ Retorno Estoque'; }
+    if(errEl && erros > 0) errEl.textContent = `${erros} item(ns) falharam. Verifique a mensagem em vermelho e tente novamente.`;
   }
 }
 
