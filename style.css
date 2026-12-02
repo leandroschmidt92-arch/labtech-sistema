@@ -2378,8 +2378,9 @@ div[data-mtb]::-webkit-scrollbar { display: none !important; }
     padding: 8px 14px !important;
   }
 
-  /* Modal de "Relatório por Dia" do FluxoLAB (Caindo Hoje) — não usa .modal */
-  #modal-fluxolab-relatorio-dia > div {
+  /* Modal de "Relatório por Dia" e "Saíram da Lista" do FluxoLAB (Caindo Hoje) — não usa .modal */
+  #modal-fluxolab-relatorio-dia > div,
+  #modal-fluxolab-saiu-lista > div {
     width: 100% !important;
     max-width: 100% !important;
     max-height: 92vh !important;

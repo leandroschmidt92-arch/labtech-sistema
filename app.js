@@ -30979,10 +30979,10 @@ const _CL_CACHE_KEY    = 'sb_checklists_cache_v1';
 const _CL_CACHE_TS_KEY = 'sb_checklists_cache_ts_v1';
 
 // ── Memória diária do "Caindo Hoje" por Número do Pedido ──────────────────
-// Mantém todos os pedidos que caíram hoje (<= 0 dias úteis) mesmo após novas
-// importações da planilha ao longo do dia. Pedidos que saírem nas importações
-// seguintes permanecem contabilizados no total do dia com a observação (SAIU DA LISTA),
-// sem nunca duplicar números de pedido.
+// Mantém o histórico dos pedidos que caíram hoje (<= 0 dias úteis) ao longo
+// das importações do dia. Pedidos que saírem nas importações seguintes ficam
+// registrados como saiuDaLista para exibição no total e detalhamento de "SAIU DA LISTA",
+// sem contar no total ativo de "Caindo Hoje" e sem duplicar números de pedido.
 const _CAINDO_HOJE_LS_KEY  = 'sb_caindo_hoje_diario_v1';
 const _CAINDO_HOJE_CFG_KEY = 'caindo_hoje_diario';
 let _fluxolabCaindoHojeState = null; // { dateKey, updatedAt, pedidos: { [pedKey]: { pedido, row, firstSeenAt, lastSeenAt, saiuDaLista } } }
@@ -31145,6 +31145,7 @@ function _fluxolabReconcileCaindoHoje(forcePersist = false) {
           existing.row = cleanRow;
           existing.lastSeenAt = now;
           existing.saiuDaLista = false;
+          delete existing.saiuAt;
         }
       });
     }
@@ -31192,7 +31193,8 @@ function _fluxolabGetCaindoHojeList() {
       ...e.row,
       _pedidoKey: e.pedido || '',
       _saiuDaLista: !!e.saiuDaLista,
-      _firstSeenAt: e.firstSeenAt || 0
+      _firstSeenAt: e.firstSeenAt || 0,
+      _saiuAt: e.saiuAt || 0
     }));
 }
 
@@ -31339,7 +31341,7 @@ function _fluxolabAtualizarBadgeCaindo() {
   const badge = document.getElementById('fluxolab-caindo-badge');
   if (!badge) return;
   const hoje = _fluxolabGetCaindoHojeList();
-  const count = hoje.length;
+  const count = hoje.filter(r => !r._saiuDaLista).length;
   if (count > 0) {
     badge.textContent  = count;
     badge.style.display = 'inline-block';
@@ -31697,8 +31699,230 @@ function fluxolabRenderChecklistsImported(){
 }
 
 // ═══════════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════════
 // FLUXOLAB — ABA "CAINDO HOJE": checklists com 0 dias úteis
 // ═══════════════════════════════════════════════════════════════════
+function _fluxolabCaindoEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g,
+    c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+function _fluxolabCaindoNum(v) {
+  const n = parseFloat(String(v == null ? '' : v).replace(',', '.'));
+  return isNaN(n) ? null : n;
+}
+
+function _fluxolabCaindoFmtNum(n) {
+  return n == null ? '—' : String(Number.isInteger(n) ? n : n.toFixed(1).replace('.', ','));
+}
+
+function _fluxolabRenderCaindoDetailTable(items, k, opts) {
+  const o = opts || {};
+  const esc = _fluxolabCaindoEsc;
+  const headers = [
+    ['Andamento',  k.andamento],
+    ['Pedido',     k.pedido],
+    ['Cliente',    k.cliente],
+    ['Customer · Tel', k.customer || k.telefone],
+    ['Tipo',       k.tipo],
+    ['Dias Aberto', k.diasAb],
+    ['Dias Úteis Andamento', k.diasUteis],
+    ['Status Checklist', k.status],
+    ['Obs',        '__OBS__'],
+  ];
+  if (o.showSaiuTime) headers.push(['Saiu às', '__SAIU_AT__']);
+
+  const ths = headers.map(([h]) =>
+    `<th style="padding:8px 12px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);border-bottom:1px solid var(--border2);white-space:nowrap">${h}</th>`
+  ).join('');
+
+  const trs = items.map(r => {
+    const tds = headers.map(([hName, key]) => {
+      let val = '—';
+      if (key === '__OBS__' || hName === 'Obs') {
+        const rawObs = (k.obs && r[k.obs] != null && String(r[k.obs]).trim() !== '') ? String(r[k.obs]).trim() : '';
+        const cleanObs = rawObs.replace(/\(SAIU DA LISTA\)/gi, '').trim();
+        const obsHtml = cleanObs ? esc(cleanObs) : '';
+        const saiuBadge = r._saiuDaLista
+          ? `<span style="display:inline-flex;align-items:center;gap:4px;background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.55);border-radius:6px;padding:2px 8px;font-size:11px;font-weight:800;color:#fbbf24;white-space:nowrap">(SAIU DA LISTA)</span>`
+          : '';
+        if (obsHtml && saiuBadge) val = `${obsHtml} ${saiuBadge}`;
+        else if (saiuBadge) val = saiuBadge;
+        else if (obsHtml) val = obsHtml;
+        else val = '—';
+      } else if (key === '__SAIU_AT__') {
+        val = r._saiuAt
+          ? `<span style="font-family:var(--mono);font-size:11px;font-weight:700;color:#fbbf24;white-space:nowrap">${new Date(r._saiuAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>`
+          : '—';
+      } else if (key && key === (k.customer || k.telefone)) {
+        const nome = k.customer ? r[k.customer] : '';
+        const tel  = k.telefone ? r[k.telefone] : '';
+        val = [nome, tel].filter(Boolean).map(esc).join('<br><span style="color:var(--muted);font-size:11px">') + (tel ? '</span>' : '');
+        if (!nome && !tel) val = '—';
+      } else if (key && (key === k.diasAb || key === k.diasUteis)) {
+        val = _fluxolabCaindoFmtNum(_fluxolabCaindoNum(r[key]));
+      } else if (key && key === k.pedido && r[key] != null && String(r[key]).trim() !== '') {
+        val = `<span style="font-family:var(--mono);font-weight:700">${esc(r[key])}</span>`;
+      } else if (key && r[key] != null && String(r[key]).trim() !== '') {
+        val = esc(r[key]);
+      }
+      return `<td style="padding:7px 12px;font-size:12px;color:var(--text);border-bottom:1px solid var(--border);vertical-align:top">${val}</td>`;
+    }).join('');
+    const _urgRow = _fluxolabRowUrgente(r);
+    const _isTroca = _urgRow && _fluxolabIsTrocaTecnica(r, k.tipo);
+    const _rowStyle = _urgRow
+      ? (_isTroca
+          ? ' style="background:rgba(245,158,11,.20);box-shadow:inset 5px 0 0 #f59e0b"'
+          : ' style="background:rgba(239,68,68,.18);box-shadow:inset 5px 0 0 #ef4444"')
+      : (r._saiuDaLista
+          ? ' style="background:rgba(245,158,11,.07);box-shadow:inset 3px 0 0 rgba(245,158,11,.65)"'
+          : '');
+    return `<tr${_rowStyle}>${tds}</tr>`;
+  }).join('');
+
+  return `<div style="background:var(--bg1);overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;min-width:${o.showSaiuTime ? 1100 : 1040}px">
+      <thead><tr style="background:var(--bg3)">${ths}</tr></thead>
+      <tbody>${trs}</tbody>
+    </table>
+  </div>`;
+}
+
+function fluxolabAbrirModalSaiuDaLista(normKey, modeloLabel) {
+  const modal = document.getElementById('modal-fluxolab-saiu-lista');
+  if (!modal) return;
+  window._fluxolabSaiuModalFilter = {
+    normKey: normKey ? String(normKey) : '',
+    modeloLabel: modeloLabel ? String(modeloLabel) : ''
+  };
+  const searchEl = document.getElementById('fluxolab-saiu-search');
+  if (searchEl) searchEl.value = '';
+  fluxolabRenderModalSaiuDaLista();
+  modal.style.display = 'flex';
+}
+
+function fluxolabRenderModalSaiuDaLista() {
+  const content   = document.getElementById('fluxolab-saiu-modal-content');
+  const titleEl   = document.getElementById('fluxolab-saiu-modal-title');
+  const subEl     = document.getElementById('fluxolab-saiu-modal-sub');
+  const verTodos  = document.getElementById('fluxolab-saiu-ver-todos');
+  const searchEl  = document.getElementById('fluxolab-saiu-search');
+  if (!content) return;
+
+  const esc = _fluxolabCaindoEsc;
+  const hoje = _fluxolabGetCaindoHojeList();
+  const allSaiu = hoje.filter(r => r._saiuDaLista);
+  const rows = _fluxolabChecklistsImported || [];
+  const sample = (rows && rows[0]) || (hoje && hoje[0]) || {};
+  const k = _fluxolabDetectChecklistKeys(sample);
+
+  const filterState = window._fluxolabSaiuModalFilter || { normKey: '', modeloLabel: '' };
+  const activeModelNk = filterState.normKey || '';
+  const q = searchEl ? searchEl.value.trim().toLowerCase() : '';
+
+  const getModelo = r => String((k.modelo ? r[k.modelo] : null) || '(Sem modelo)').trim() || '(Sem modelo)';
+
+  const modelFiltered = activeModelNk
+    ? allSaiu.filter(r => _fluxolabNormModel(getModelo(r)) === activeModelNk)
+    : allSaiu;
+
+  const filtered = q
+    ? modelFiltered.filter(r => {
+        const blob = [
+          getModelo(r),
+          k.pedido ? r[k.pedido] : '',
+          k.cliente ? r[k.cliente] : '',
+          k.customer ? r[k.customer] : '',
+          k.telefone ? r[k.telefone] : '',
+          k.andamento ? r[k.andamento] : '',
+          k.obs ? r[k.obs] : ''
+        ].map(v => String(v == null ? '' : v).toLowerCase()).join(' ');
+        return blob.includes(q);
+      })
+    : modelFiltered;
+
+  const distinctModelsAll = new Set(allSaiu.map(r => _fluxolabNormModel(getModelo(r)))).size;
+
+  if (titleEl) {
+    const countBadge = `<span style="display:inline-flex;align-items:center;gap:4px;background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.5);border-radius:8px;padding:2px 9px;font-size:11px;font-weight:900;color:#fbbf24;font-family:var(--mono)">${modelFiltered.length} SAIU DA LISTA</span>`;
+    titleEl.innerHTML = activeModelNk
+      ? `🚪 Saíram da Lista — ${esc(filterState.modeloLabel || activeModelNk)} ${countBadge}`
+      : `🚪 Saíram da Lista Hoje ${countBadge}`;
+  }
+
+  if (subEl) {
+    if (activeModelNk) {
+      subEl.textContent = `${modelFiltered.length} pedido(s) deste modelo que caíram hoje e já saíram nas importações seguintes`;
+    } else {
+      subEl.textContent = allSaiu.length > 0
+        ? `${allSaiu.length} pedido(s) em ${distinctModelsAll} modelo(s) que caíram hoje e já saíram nas importações seguintes`
+        : 'Nenhum pedido que caiu hoje saiu da lista até o momento';
+    }
+  }
+
+  if (verTodos) {
+    if (activeModelNk && allSaiu.length > 0) {
+      verTodos.textContent = `Ver todos (${allSaiu.length})`;
+      verTodos.style.display = 'inline-block';
+    } else {
+      verTodos.style.display = 'none';
+    }
+  }
+
+  if (!allSaiu.length) {
+    content.innerHTML = '<div style="text-align:center;padding:48px 20px;color:var(--muted);font-size:13px">Nenhum pedido saiu da lista hoje até o momento.</div>';
+    return;
+  }
+
+  if (!filtered.length) {
+    content.innerHTML = `<div style="text-align:center;padding:40px 20px;color:var(--muted);font-size:13px">Nenhum pedido encontrado para "${esc(q)}".</div>`;
+    return;
+  }
+
+  const gruposSaiu = {};
+  filtered.forEach(r => {
+    const modelo = getModelo(r);
+    if (!gruposSaiu[modelo]) gruposSaiu[modelo] = [];
+    gruposSaiu[modelo].push(r);
+  });
+
+  const entries = Object.entries(gruposSaiu).sort((a, b) => {
+    if (b[1].length !== a[1].length) return b[1].length - a[1].length;
+    return a[0].localeCompare(b[0]);
+  });
+
+  content.innerHTML = entries.map(([modelo, items]) => {
+    items.sort((a, b) => {
+      const ta = a._saiuAt || 0;
+      const tb = b._saiuAt || 0;
+      if (tb !== ta) return tb - ta;
+      return String(a._pedidoKey || '').localeCompare(String(b._pedidoKey || ''), undefined, { numeric: true });
+    });
+    const badges = _fluxolabRowsBadgesHtml(items, k.tipo, 'xs');
+    return `<div style="background:var(--bg2);border:1px solid rgba(245,158,11,.28);border-radius:12px;overflow:hidden;margin-bottom:14px">
+      <div style="padding:10px 14px;background:rgba(245,158,11,.08);border-bottom:1px solid rgba(245,158,11,.2);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0">
+          <span style="font-size:13px;font-weight:700;color:var(--text);word-break:break-word">${esc(modelo)}</span>
+          ${badges}
+        </div>
+        <span style="display:inline-flex;align-items:center;gap:4px;background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.5);border-radius:6px;padding:2px 8px;font-size:10px;font-weight:800;color:#fbbf24;white-space:nowrap">${items.length} SAIU DA LISTA</span>
+      </div>
+      ${_fluxolabRenderCaindoDetailTable(items, k, { showSaiuTime: true })}
+    </div>`;
+  }).join('');
+}
+
+try {
+  if (typeof document !== 'undefined' && !window._fluxolabSaiuModalEscBound) {
+    window._fluxolabSaiuModalEscBound = true;
+    document.addEventListener('keydown', function(ev) {
+      if (ev.key !== 'Escape') return;
+      const mSaiu = document.getElementById('modal-fluxolab-saiu-lista');
+      if (mSaiu && mSaiu.style.display === 'flex') closeModal('modal-fluxolab-saiu-lista');
+    });
+  }
+} catch (e) {}
+
 function fluxolabRenderCaindoHoje() {
   const grid  = document.getElementById('fluxolab-caindo-grid');
   const stats = document.getElementById('fluxolab-caindo-stats');
@@ -31707,8 +31931,9 @@ function fluxolabRenderCaindoHoje() {
 
   window._fluxolabCaindoExpanded = window._fluxolabCaindoExpanded || new Set();
 
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g,
-    c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  const esc    = _fluxolabCaindoEsc;
+  const num    = _fluxolabCaindoNum;
+  const fmtNum = _fluxolabCaindoFmtNum;
 
   function statCard(label, val, color, sub) {
     return `<div style="background:var(--bg2);border:1px solid var(--border2);border-radius:12px;padding:14px 16px">
@@ -31720,6 +31945,8 @@ function fluxolabRenderCaindoHoje() {
 
   const rows = _fluxolabChecklistsImported || [];
   const hoje = _fluxolabGetCaindoHojeList();
+  const hojeAtivos = hoje.filter(r => !r._saiuDaLista);
+  const hojeSaiu   = hoje.filter(r => r._saiuDaLista);
 
   if (!rows.length && !hoje.length) {
     if (stats) stats.innerHTML = statCard('Caindo Hoje', 0, '#ef4444');
@@ -31732,24 +31959,28 @@ function fluxolabRenderCaindoHoje() {
   const k = _fluxolabDetectChecklistKeys(sample);
 
   if (badge) {
-    if (hoje.length > 0) { badge.textContent = hoje.length; badge.style.display = 'inline-block'; }
+    if (hojeAtivos.length > 0) { badge.textContent = hojeAtivos.length; badge.style.display = 'inline-block'; }
     else badge.style.display = 'none';
   }
 
-  // Agrupa por modelo (ordenando pedidos ativos na lista antes dos que saíram da lista)
+  // Agrupa os ativos por modelo (sem contar os que saíram da lista)
   const grupos = {};
-  hoje.forEach(r => {
+  hojeAtivos.forEach(r => {
     const modelo = String((k.modelo ? r[k.modelo] : null) || '(Sem modelo)').trim();
     if (!grupos[modelo]) grupos[modelo] = [];
     grupos[modelo].push(r);
   });
   Object.values(grupos).forEach(arr => {
-    arr.sort((a, b) => {
-      const sa = a._saiuDaLista ? 1 : 0;
-      const sb = b._saiuDaLista ? 1 : 0;
-      if (sa !== sb) return sa - sb;
-      return String(a._pedidoKey || '').localeCompare(String(b._pedidoKey || ''), undefined, { numeric: true });
-    });
+    arr.sort((a, b) => String(a._pedidoKey || '').localeCompare(String(b._pedidoKey || ''), undefined, { numeric: true }));
+  });
+
+  // Índice dos que saíram da lista agrupados por modelo normalizado
+  const saiuPorNormModel = new Map();
+  hojeSaiu.forEach(r => {
+    const modelo = String((k.modelo ? r[k.modelo] : null) || '(Sem modelo)').trim();
+    const nk = _fluxolabNormModel(modelo);
+    if (!saiuPorNormModel.has(nk)) saiuPorNormModel.set(nk, []);
+    saiuPorNormModel.get(nk).push(r);
   });
 
   // Quantos SELBs deste modelo estão no LAB (mesma regra da aba Agrupamento por Modelo)
@@ -31769,92 +32000,57 @@ function fluxolabRenderCaindoHoje() {
   } catch (e) {}
 
   const totalModelos = Object.keys(grupos).length;
-  const totalUrg = hoje.filter(_fluxolabRowUrgente).length;
-  const totalSaiu = hoje.filter(r => r._saiuDaLista).length;
-  const totalAtivos = hoje.length - totalSaiu;
-  const subCaindo = totalSaiu > 0
-    ? `${totalAtivos} na lista · ${totalSaiu} saiu da lista`
-    : 'pedidos únicos com 0 dias';
+  const totalUrg = hojeAtivos.filter(_fluxolabRowUrgente).length;
+  const totalSaiu = hojeSaiu.length;
+  const totalAtivos = hojeAtivos.length;
+  const totalModelosSaiu = saiuPorNormModel.size;
+
+  const saiuCardHtml = `
+    <div role="button" tabindex="0" onclick="fluxolabAbrirModalSaiuDaLista()"
+      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();fluxolabAbrirModalSaiuDaLista();}"
+      title="${totalSaiu > 0 ? `Clique para ver os ${totalSaiu} pedido(s) que saíram da lista hoje` : 'Nenhum pedido saiu da lista hoje'}"
+      style="background:var(--bg2);border:1px solid ${totalSaiu > 0 ? 'rgba(245,158,11,.45)' : 'var(--border2)'};border-radius:12px;padding:14px 16px;cursor:pointer;transition:all .15s;user-select:none"
+      onmouseover="this.style.borderColor='#fbbf24';this.style.transform='translateY(-1px)'"
+      onmouseout="this.style.borderColor='${totalSaiu > 0 ? 'rgba(245,158,11,.45)' : 'var(--border2)'}';this.style.transform=''">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+        <span style="display:inline-flex;align-items:center;gap:4px;background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.45);border-radius:6px;padding:1px 7px;font-size:10px;font-weight:800;color:#fbbf24;white-space:nowrap;letter-spacing:.04em">SAIU DA LISTA</span>
+        ${totalSaiu > 0 ? '<span style="font-size:10px;font-weight:700;color:#fbbf24">Ver ↗</span>' : ''}
+      </div>
+      <div style="font-size:26px;font-weight:900;color:${totalSaiu > 0 ? '#fbbf24' : 'var(--muted)'};font-family:var(--mono)">${totalSaiu}</div>
+      <div style="font-size:10px;color:var(--muted);margin-top:4px">${totalSaiu > 0 ? `${totalModelosSaiu} modelo(s) · clique para ver quais saíram` : 'nenhum pedido saiu hoje'}</div>
+    </div>`;
 
   if (stats) stats.innerHTML =
-    statCard('Caindo Hoje', hoje.length, '#ef4444', subCaindo) +
-    statCard('Modelos Afetados', totalModelos, '#fbbf24', 'equipamentos distintos') +
+    statCard('Caindo Hoje', totalAtivos, '#ef4444', 'pedidos únicos ativos') +
+    saiuCardHtml +
+    statCard('Modelos Afetados', totalModelos, '#22d3ee', 'equipamentos distintos') +
     statCard('Urgência LAB', totalUrg, totalUrg ? '#ef4444' : 'var(--text)', 'pedidos urgentes') +
     statCard('Total na Planilha', rows.length, 'var(--text)', 'checklists importados');
 
-  if (!hoje.length) {
-    grid.innerHTML = '<div style="text-align:center;padding:60px;color:#4ade80;font-size:15px;font-weight:700">✅ Nenhum checklist caindo hoje!</div>';
+  const _syncModalIfOpen = () => {
+    const mSaiu = document.getElementById('modal-fluxolab-saiu-lista');
+    if (mSaiu && mSaiu.style.display === 'flex') fluxolabRenderModalSaiuDaLista();
+  };
+
+  if (!hojeAtivos.length) {
+    if (totalSaiu > 0) {
+      grid.innerHTML = `<div style="text-align:center;padding:60px 20px;display:flex;flex-direction:column;align-items:center;gap:14px">
+        <div style="color:#4ade80;font-size:15px;font-weight:700">✅ Nenhum checklist ativo caindo hoje!</div>
+        <button type="button" onclick="fluxolabAbrirModalSaiuDaLista()" style="display:inline-flex;align-items:center;gap:8px;background:rgba(245,158,11,.16);border:1px solid rgba(245,158,11,.5);border-radius:10px;padding:9px 16px;font-size:13px;font-weight:800;color:#fbbf24;cursor:pointer;font-family:var(--font)">
+          🚪 Ver ${totalSaiu} pedido(s) que saíram da lista hoje ↗
+        </button>
+      </div>`;
+    } else {
+      grid.innerHTML = '<div style="text-align:center;padding:60px;color:#4ade80;font-size:15px;font-weight:700">✅ Nenhum checklist caindo hoje!</div>';
+    }
+    _syncModalIfOpen();
     return;
   }
 
-  const num = v => {
-    const n = parseFloat(String(v == null ? '' : v).replace(',', '.'));
-    return isNaN(n) ? null : n;
-  };
-  const fmtNum = n => n == null ? '—' : String(Number.isInteger(n) ? n : n.toFixed(1).replace('.', ','));
   const _duColor = m => m >= 20 ? '#ef4444' : m >= 10 ? '#f59e0b' : m >= 4 ? '#facc15' : 'var(--text)';
   const _abColor = v => v >= 30 ? '#ef4444' : v >= 15 ? '#f59e0b' : v >= 7 ? '#facc15' : '#4ade80';
 
-  // ── Tabela de detalhes (mesmas colunas da aba "Agrupamento por Modelo") ──
-  function renderDetalhes(items) {
-    const headers = [
-      ['Andamento',  k.andamento],
-      ['Pedido',     k.pedido],
-      ['Cliente',    k.cliente],
-      ['Customer · Tel', k.customer || k.telefone],
-      ['Tipo',       k.tipo],
-      ['Dias Aberto', k.diasAb],
-      ['Dias Úteis Andamento', k.diasUteis],
-      ['Status Checklist', k.status],
-      ['Obs',        '__OBS__'],
-    ];
-    const ths = headers.map(([h]) =>
-      `<th style="padding:8px 12px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);border-bottom:1px solid var(--border2);white-space:nowrap">${h}</th>`
-    ).join('');
-    const trs = items.map(r => {
-      const tds = headers.map(([hName, key]) => {
-        let val = '—';
-        if (key === '__OBS__' || hName === 'Obs') {
-          const rawObs = (k.obs && r[k.obs] != null && String(r[k.obs]).trim() !== '') ? String(r[k.obs]).trim() : '';
-          const cleanObs = rawObs.replace(/\(SAIU DA LISTA\)/gi, '').trim();
-          const obsHtml = cleanObs ? esc(cleanObs) : '';
-          const saiuBadge = r._saiuDaLista
-            ? `<span style="display:inline-flex;align-items:center;gap:4px;background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.55);border-radius:6px;padding:2px 8px;font-size:11px;font-weight:800;color:#fbbf24;white-space:nowrap">(SAIU DA LISTA)</span>`
-            : '';
-          if (obsHtml && saiuBadge) val = `${obsHtml} ${saiuBadge}`;
-          else if (saiuBadge) val = saiuBadge;
-          else if (obsHtml) val = obsHtml;
-          else val = '—';
-        } else if (key && key === (k.customer || k.telefone)) {
-          const nome = k.customer ? r[k.customer] : '';
-          const tel  = k.telefone ? r[k.telefone] : '';
-          val = [nome, tel].filter(Boolean).map(esc).join('<br><span style="color:var(--muted);font-size:11px">') + (tel ? '</span>' : '');
-          if (!nome && !tel) val = '—';
-        } else if (key && (key === k.diasAb || key === k.diasUteis)) {
-          val = fmtNum(num(r[key]));
-        } else if (key && r[key] != null && String(r[key]).trim() !== '') {
-          val = esc(r[key]);
-        }
-        return `<td style="padding:7px 12px;font-size:12px;color:var(--text);border-bottom:1px solid var(--border);vertical-align:top">${val}</td>`;
-      }).join('');
-      const _urgRow = _fluxolabRowUrgente(r);
-      const _isTroca = _urgRow && _fluxolabIsTrocaTecnica(r, k.tipo);
-      const _rowStyle = _urgRow
-        ? (_isTroca
-            ? ' style="background:rgba(245,158,11,.20);box-shadow:inset 5px 0 0 #f59e0b"'
-            : ' style="background:rgba(239,68,68,.18);box-shadow:inset 5px 0 0 #ef4444"')
-        : (r._saiuDaLista
-            ? ' style="background:rgba(245,158,11,.07);box-shadow:inset 3px 0 0 rgba(245,158,11,.65)"'
-            : '');
-      return `<tr${_rowStyle}>${tds}</tr>`;
-    }).join('');
-    return `<div style="background:var(--bg1);overflow-x:auto">
-      <table style="width:100%;border-collapse:collapse;min-width:1040px">
-        <thead><tr style="background:var(--bg3)">${ths}</tr></thead>
-        <tbody>${trs}</tbody>
-      </table>
-    </div>`;
-  }
+  const renderDetalhes = items => _fluxolabRenderCaindoDetailTable(items, k, { showSaiuTime: false });
 
   const entradas = Object.entries(grupos).sort((a, b) => b[1].length - a[1].length);
   window._fluxolabCaindoRenderIdx = function(i) {
@@ -31877,9 +32073,12 @@ function fluxolabRenderCaindoHoje() {
     const faltantes = Math.max(0, items.length - labQtd);
     const _urgQtd = items.filter(_fluxolabRowUrgente).length;
     const _urgBadge = _fluxolabRowsBadgesHtml(items, k.tipo);
-    const _saiuQtd = items.filter(r => r._saiuDaLista).length;
+    const _saiuItems = saiuPorNormModel.get(normKey) || [];
+    const _saiuQtd = _saiuItems.length;
+    const _nkEnc = encodeURIComponent(normKey).replace(/'/g, '%27');
+    const _modEnc = encodeURIComponent(modelo).replace(/'/g, '%27');
     const _saiuModelBadge = _saiuQtd > 0
-      ? `<span title="${_saiuQtd} pedido(s) deste modelo já saíram nas importações seguintes" style="display:inline-flex;align-items:center;gap:4px;background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.45);border-radius:6px;padding:1px 7px;font-size:10px;font-weight:800;color:#fbbf24;white-space:nowrap">${_saiuQtd} SAIU DA LISTA</span>`
+      ? `<button type="button" onclick="event.stopPropagation();fluxolabAbrirModalSaiuDaLista(decodeURIComponent('${_nkEnc}'), decodeURIComponent('${_modEnc}'))" title="Clique para ver qual(is) ${_saiuQtd} pedido(s) deste modelo saiu(íram) da lista" style="display:inline-flex;align-items:center;gap:4px;background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.5);border-radius:6px;padding:1px 7px;font-size:10px;font-weight:800;color:#fbbf24;white-space:nowrap;cursor:pointer;font-family:var(--font);transition:all .15s" onmouseover="this.style.background='rgba(245,158,11,.28)';this.style.borderColor='#fbbf24'" onmouseout="this.style.background='rgba(245,158,11,.15)';this.style.borderColor='rgba(245,158,11,.5)'">${_saiuQtd} SAIU DA LISTA ▾</button>`
       : '';
 
     const cellNum = (val, color) => val == null
@@ -31945,6 +32144,8 @@ function fluxolabRenderCaindoHoje() {
         </table>
       </div>
     </div>`;
+
+  _syncModalIfOpen();
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -32061,11 +32262,13 @@ function fluxolabRelatorioPorDia() {
   }
 
   // Agrupa por quantidade de dias (inteiro, arredondado), deduplicando por número de pedido
-  // e incluindo em d<=0 os pedidos de hoje que já saíram da lista em importações posteriores
+  // sem contabilizar os pedidos que já saíram da lista em importações posteriores
   const porDia = {}; // dia (int) -> { items: [], count: 0 }
   const seenPedidos = new Set();
   const caindoHojeAll = _fluxolabGetCaindoHojeList();
-  caindoHojeAll.forEach(r => {
+  const caindoHojeAtivos = caindoHojeAll.filter(r => !r._saiuDaLista);
+  const saiuHojeCount = caindoHojeAll.length - caindoHojeAtivos.length;
+  caindoHojeAtivos.forEach(r => {
     const pedKey = r._pedidoKey || _fluxolabGetRowPedidoKey(r);
     if (pedKey) {
       if (seenPedidos.has(pedKey)) return;
@@ -32139,7 +32342,11 @@ function fluxolabRelatorioPorDia() {
         <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:6px">Próx. 7 dias</div>
         <div style="font-size:26px;font-weight:900;color:var(--text);font-family:var(--mono)">${total7d}</div>
       </div>
-    </div>`;
+    </div>${saiuHojeCount > 0 ? `
+    <div style="margin:-12px 0 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.35);border-radius:10px;padding:8px 12px;font-size:12px;color:#fbbf24">
+      <span>🚪 <b>${saiuHojeCount}</b> pedido(s) de hoje já saíram da lista (não contabilizados em Hoje/Vencidos)</span>
+      <button type="button" onclick="closeModal('modal-fluxolab-relatorio-dia');fluxolabAbrirModalSaiuDaLista()" style="background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.5);border-radius:7px;color:#fbbf24;font-family:var(--font);font-size:11px;font-weight:800;padding:4px 10px;cursor:pointer;white-space:nowrap">Ver quais saíram ↗</button>
+    </div>` : ''}`;
 
   // Tabela/barras por dia
   const barrasHtml = dias.map(d => {
