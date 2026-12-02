@@ -21418,10 +21418,43 @@ function qualAutoFillSelb(){
 const QUAL_GOOGLE_DRIVE_WEBHOOK = 'https://script.google.com/macros/s/AKfycbygSggZ8ocDnEKvXswjdt6YUvFPZiVIFqA4S2eTxHKEGYol3AeJEpFPtDTl3ReNIAZQ/exec';
 window._qualFotosSelecionadas = []; // [{ nome, base64, mimeType, previewUrl }]
 
-// Comprime imagem usando Canvas para upload super rápido (~150KB por foto)
+const QUAL_FOTO_MAX_DIM = 1600;
+const QUAL_FOTO_QUALIDADE = 0.80;
+
+/**
+ * Redimensiona proporcionalmente (se exceder maxDim) e codifica uma imagem ou frame de vídeo em JPEG.
+ */
+function _qualCodificarCanvasImagem(fonte, srcW, srcH, maxDim, qualidade) {
+  maxDim = maxDim || QUAL_FOTO_MAX_DIM;
+  qualidade = qualidade || QUAL_FOTO_QUALIDADE;
+  let w = srcW;
+  let h = srcH;
+  if (w > maxDim || h > maxDim) {
+    if (w > h) {
+      h = Math.round((h * maxDim) / w);
+      w = maxDim;
+    } else {
+      w = Math.round((w * maxDim) / h);
+      h = maxDim;
+    }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(fonte, 0, 0, w, h);
+  const dataUrl = canvas.toDataURL('image/jpeg', qualidade);
+  return {
+    base64: dataUrl.split(',')[1],
+    mimeType: 'image/jpeg',
+    previewUrl: dataUrl
+  };
+}
+
+// Comprime imagem usando Canvas equilibrando nitidez e upload rápido (~250-450KB por foto)
 function _qualComprimirImagem(file, maxDim, qualidade) {
-  maxDim = maxDim || 1024;
-  qualidade = qualidade || 0.65;
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith('image/')) {
       return reject(new Error('Arquivo não é uma imagem'));
@@ -21432,28 +21465,7 @@ function _qualComprimirImagem(file, maxDim, qualidade) {
       const img = new Image();
       img.onerror = () => reject(new Error('Erro ao carregar imagem'));
       img.onload = () => {
-        let w = img.width;
-        let h = img.height;
-        if (w > maxDim || h > maxDim) {
-          if (w > h) {
-            h = Math.round((h * maxDim) / w);
-            w = maxDim;
-          } else {
-            w = Math.round((w * maxDim) / h);
-            h = maxDim;
-          }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL('image/jpeg', qualidade);
-        resolve({
-          base64: dataUrl.split(',')[1],
-          mimeType: 'image/jpeg',
-          previewUrl: dataUrl
-        });
+        resolve(_qualCodificarCanvasImagem(img, img.width, img.height, maxDim, qualidade));
       };
       img.src = e.target.result;
     };
@@ -22158,22 +22170,12 @@ window.qualCameraContinuaCapturar = function() {
   const video = document.getElementById('qual-cam-cont-video');
   if (!st.stream || !video || !video.videoWidth) return;
 
-  const maxDim = 1024, qualidade = 0.65;
-  let w = video.videoWidth, h = video.videoHeight;
-  if (w > maxDim || h > maxDim) {
-    if (w > h) { h = Math.round(h * maxDim / w); w = maxDim; }
-    else { w = Math.round(w * maxDim / h); h = maxDim; }
-  }
-  const canvas = document.createElement('canvas');
-  canvas.width = w; canvas.height = h;
-  canvas.getContext('2d').drawImage(video, 0, 0, w, h);
-  const dataUrl = canvas.toDataURL('image/jpeg', qualidade);
-
+  const comp = _qualCodificarCanvasImagem(video, video.videoWidth, video.videoHeight);
   const item = {
     nome: 'foto_' + Date.now() + '_' + (st.fotos + 1),
-    base64: dataUrl.split(',')[1],
-    mimeType: 'image/jpeg',
-    previewUrl: dataUrl
+    base64: comp.base64,
+    mimeType: comp.mimeType,
+    previewUrl: comp.previewUrl
   };
   if (st.target === 'registro') {
     window._qualFotosSelecionadas.push(item);
