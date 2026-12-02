@@ -6,6 +6,41 @@ let _fluxolabPlanLoaded = false;
 let _planSyncChannel = null;
 let _planMediaSortDir = { tabela1: null, tabela2: null, tabela3: null }; // null | 'desc' | 'asc'
 let _planMaiorDiaSortDir = { tabela1: null, tabela2: null, tabela3: null }; // null | 'desc' | 'asc'
+var _planExpandedRows = typeof _planExpandedRows !== 'undefined'
+  ? _planExpandedRows
+  : { tabela1: new Set(), tabela2: new Set(), tabela3: new Set() };
+
+function _planGetTrIndex(tr) {
+  if (!tr) return -1;
+  const attr = tr.getAttribute ? tr.getAttribute('data-plan-idx') : null;
+  if (attr !== null && attr !== '') {
+    const n = parseInt(attr, 10);
+    if (!isNaN(n)) return n;
+  }
+  const tbody = tr.parentNode;
+  if (!tbody) return -1;
+  return Array.from(tbody.children).filter(c => !c.classList || !c.classList.contains('plan-det-row')).indexOf(tr);
+}
+
+function _planCaptureExpandedRows(tableName, list) {
+  const exp = _planExpandedRows[tableName];
+  if (!exp || !exp.size || !Array.isArray(list)) return null;
+  const refs = new Set();
+  exp.forEach(idx => {
+    if (list[idx]) refs.add(list[idx]);
+  });
+  return refs;
+}
+
+function _planRestoreExpandedRows(tableName, refs, newList) {
+  const next = new Set();
+  if (refs && refs.size && Array.isArray(newList)) {
+    newList.forEach((r, i) => {
+      if (refs.has(r)) next.add(i);
+    });
+  }
+  _planExpandedRows[tableName] = next;
+}
 
 // Quantidade mínima de linhas de cada tabela. Todas as tabelas são expansíveis:
 // começam enxutas e mantêm sempre 1 linha vazia extra no final após a última
@@ -541,6 +576,7 @@ function fluxolabApplyRemoteSync(remoteData) {
             }
             if (cellQual) cellQual.innerText = val ? (statsBol.qual || '-') : '';
             if (cellBadge) cellBadge.innerHTML = planBadgeHtml(statsChk.count, !!val, statsChk.urgencias, statsChk.trocas, statsChk.urgenciasTT);
+            planSyncRowExpandState(t, i, localRow, statsChk);
           }
         }
       });
@@ -565,7 +601,7 @@ function fluxolabUpdateRowElem(elem, tableName, field, isCommit) {
   const tr = elem.closest('tr');
   if (!tr) return;
   const tbody = tr.parentNode;
-  const index = Array.from(tbody.children).indexOf(tr);
+  const index = _planGetTrIndex(tr);
   
   if (!_fluxolabPlanejamentoState[tableName]) return;
   if (!_fluxolabPlanejamentoState[tableName][index]) return;
@@ -677,6 +713,7 @@ function fluxolabUpdateRowElem(elem, tableName, field, isCommit) {
     }
     if (cellQual) cellQual.innerText = value ? (statsBol.qual || '-') : '';
     if (cellBadge) cellBadge.innerHTML = planBadgeHtml(statsChk.count, !!value, statsChk.urgencias, statsChk.trocas, statsChk.urgenciasTT);
+    planSyncRowExpandState(tableName, index, rowObj, statsChk);
     fluxolabUpdateTotalChk(tableName);
     if (needColorRerender) {
       setTimeout(() => fluxolabScheduleRerender(tableName), 10);
@@ -690,8 +727,7 @@ let _planChkCommitTimers = {};
 function fluxolabUpdateRowChkInput(elem, tableName) {
   const tr = elem.closest('tr');
   if (!tr) return;
-  const tbody = tr.parentNode;
-  const index = Array.from(tbody.children).indexOf(tr);
+  const index = _planGetTrIndex(tr);
   if (!_fluxolabPlanejamentoState[tableName] || !_fluxolabPlanejamentoState[tableName][index]) return;
 
   const row = _fluxolabPlanejamentoState[tableName][index];
@@ -732,8 +768,7 @@ function fluxolabUpdateRowChkInput(elem, tableName) {
 function fluxolabCommitRowChk(elem, tableName) {
   const tr = elem.closest('tr');
   if (!tr) return;
-  const tbody = tr.parentNode;
-  const index = Array.from(tbody.children).indexOf(tr);
+  const index = _planGetTrIndex(tr);
   clearTimeout(_planChkCommitTimers[`${tableName}:${index}`]);
   fluxolabCommitRowChkByIndex(tableName, index, false);
 }
@@ -990,6 +1025,7 @@ function fluxolabClearPlanTable(tableName) {
     for (let i = 0; i < minRows; i++) {
       _fluxolabPlanejamentoState[tableName].push({ modelo: '', chk_manual: '', qtd_wms: '', sugestao: '', obs: '', pecas: '' });
     }
+    _planExpandedRows[tableName] = new Set();
     _planMarkLocalDirty();
     fluxolabSavePlanejamentoNow(true);
     fluxolabRenderPlanejamento();
@@ -1006,6 +1042,7 @@ function fluxolabRemovePlanRow(tableName, idx) {
     : `Tem certeza que deseja remover a ${idx + 1}ª linha?`;
   if (!confirm(msg)) return;
 
+  const expRefs = _planCaptureExpandedRows(tableName, list);
   list.splice(idx, 1);
 
   const minRows = FLUXOLAB_PLAN_MIN_ROWS[tableName] || 1;
@@ -1013,6 +1050,7 @@ function fluxolabRemovePlanRow(tableName, idx) {
     list.push({ modelo: '', chk_manual: '', qtd_wms: '', sugestao: '', obs: '', pecas: '' });
   }
   fluxolabCompactPlanTable(tableName);
+  _planRestoreExpandedRows(tableName, expRefs, list);
   _planMarkLocalDirty();
   fluxolabSavePlanejamentoNow(true);
   fluxolabRenderPlanejamento();
@@ -1023,6 +1061,7 @@ function fluxolabSortPlanByMedia(tableName) {
   const list = _fluxolabPlanejamentoState[tableName];
   if (!list || !list.length) return;
 
+  const expRefs = _planCaptureExpandedRows(tableName, list);
   const currentDir = _planMediaSortDir[tableName];
   const nextDir = currentDir === 'desc' ? 'asc' : 'desc';
   _planMediaSortDir[tableName] = nextDir;
@@ -1041,6 +1080,7 @@ function fluxolabSortPlanByMedia(tableName) {
   filled.sort((a, b) => nextDir === 'desc' ? (b.media - a.media) : (a.media - b.media));
 
   _fluxolabPlanejamentoState[tableName] = filled.map(x => x.row).concat(empty);
+  _planRestoreExpandedRows(tableName, expRefs, _fluxolabPlanejamentoState[tableName]);
 
   fluxolabSavePlanejamentoDebounced();
   fluxolabRenderPlanejamento();
@@ -1051,6 +1091,7 @@ function fluxolabSortPlanByMaiorDia(tableName) {
   const list = _fluxolabPlanejamentoState[tableName];
   if (!list || !list.length) return;
 
+  const expRefs = _planCaptureExpandedRows(tableName, list);
   const currentDir = _planMaiorDiaSortDir[tableName];
   const nextDir = currentDir === 'desc' ? 'asc' : 'desc';
   _planMaiorDiaSortDir[tableName] = nextDir;
@@ -1073,6 +1114,7 @@ function fluxolabSortPlanByMaiorDia(tableName) {
   });
 
   _fluxolabPlanejamentoState[tableName] = filled.map(x => x.row).concat(empty);
+  _planRestoreExpandedRows(tableName, expRefs, _fluxolabPlanejamentoState[tableName]);
 
   fluxolabSavePlanejamentoDebounced();
   fluxolabRenderPlanejamento();
@@ -1111,10 +1153,11 @@ let _planDraggedTr = null;
 let _planDraggedTableName = null;
 
 function planDragStartTr(e, tableName) {
+  if (!e.currentTarget || (e.currentTarget.classList && e.currentTarget.classList.contains('plan-det-row')) || e.currentTarget.getAttribute('data-plan-idx') === null) return;
   _planDraggedTr = e.currentTarget;
   _planDraggedTableName = tableName;
   e.dataTransfer.effectAllowed = 'move';
-  setTimeout(() => _planDraggedTr.style.opacity = '0.4', 0);
+  setTimeout(() => { if (_planDraggedTr) _planDraggedTr.style.opacity = '0.4'; }, 0);
 }
 function planDragOver(e) {
   e.preventDefault();
@@ -1130,40 +1173,18 @@ function planDropTr(e, tableName) {
   dropTr.style.borderTop = '';
   
   if (_planDraggedTableName === tableName && _planDraggedTr && _planDraggedTr !== dropTr) {
-    const tbody = dropTr.parentNode;
-    const oldIdx = Array.from(tbody.children).indexOf(_planDraggedTr);
-    let newIdx = Array.from(tbody.children).indexOf(dropTr);
-    
-    if (newIdx > oldIdx) dropTr.after(_planDraggedTr);
-    else dropTr.before(_planDraggedTr);
-    
-    // Atualizar HTML visual
-    Array.from(tbody.children).forEach((tr, i) => {
-      const ordCell = tr.querySelector('.plan-ord-cell') || tr.cells[1];
-      if (ordCell) ordCell.innerHTML = `<span style="opacity:0.4;margin-right:4px">≡</span>${i + 1}º`;
-      
-      // Update IDs to match new order so realtime sync targets the correct row
-      ['modelo','chk_manual','qtd_wms','sugestao','obs','pecas'].forEach(f => {
-        const inp = tr.querySelector(`[id$="-${f}"]`);
-        if (inp) inp.id = `plan-${tableName}-r${i}-${f}`;
-      });
-      ['chk','chk-exc','media','maiordia','doca','lab','qual','badge'].forEach(f => {
-        const cell = tr.querySelector(`[id$="-${f}"]`);
-        if (cell) cell.id = `plan-${tableName}-r${i}-${f}`;
-      });
-      const delBtn = tr.querySelector('.plan-row-del-btn');
-      if (delBtn) delBtn.setAttribute('onclick', `fluxolabRemovePlanRow('${tableName}', ${i})`);
-    });
-    
-    const finalIdx = Array.from(tbody.children).indexOf(_planDraggedTr);
+    const oldIdx = _planGetTrIndex(_planDraggedTr);
+    const newIdx = _planGetTrIndex(dropTr);
     const list = _fluxolabPlanejamentoState[tableName];
-    const item = list.splice(oldIdx, 1)[0];
-    list.splice(finalIdx, 0, item);
-    if (fluxolabCompactPlanTable(tableName)) {
+    if (Array.isArray(list) && oldIdx >= 0 && newIdx >= 0 && oldIdx !== newIdx && oldIdx < list.length && newIdx < list.length) {
+      const expRefs = _planCaptureExpandedRows(tableName, list);
+      const item = list.splice(oldIdx, 1)[0];
+      list.splice(newIdx, 0, item);
+      fluxolabCompactPlanTable(tableName);
+      _planRestoreExpandedRows(tableName, expRefs, list);
       fluxolabRenderPlanejamento();
+      fluxolabSavePlanejamentoDebounced();
     }
-    
-    fluxolabSavePlanejamentoDebounced();
   }
 }
 function planDragEnd(e) {
@@ -1535,6 +1556,181 @@ function fluxolabUpdateTotalChk(tableName) {
   if (el) el.innerText = `Total Checklists: ${fluxolabCalcTotalChk(tableName)}`;
 }
 
+function _planThemeColor(tableName) {
+  return tableName === 'tabela1' ? '#22d3ee' : (tableName === 'tabela2' ? '#a78bfa' : '#fb923c');
+}
+
+function fluxolabRenderChecklistDetalhes(stats) {
+  if (!stats || !stats.rows || !stats.rows.length) {
+    return '<div class="plan-det-wrap"><div class="plan-det-box" style="color:var(--muted);font-size:12px">Nenhum pedido / checklist encontrado para este modelo.</div></div>';
+  }
+  const safeEsc = typeof esc === 'function' ? esc : (s => String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])));
+  const sample = stats.rows[0];
+  const fk = (label, ...alts) => {
+    if (typeof _fluxolabFindKey !== 'function') return null;
+    return _fluxolabFindKey(sample, label) || alts.map(a => _fluxolabFindKey(sample, a)).find(Boolean) || null;
+  };
+  const dk = (typeof _fluxolabDetectChecklistKeys === 'function') ? _fluxolabDetectChecklistKeys(sample) : {};
+  const kPedido    = (stats.keys && stats.keys.kPedido) || dk.pedido || fk('Pedido');
+  const kCliente   = dk.cliente || fk('Razão Social', 'Razao Social', 'Cliente');
+  const kCustomer  = dk.customer || fk('Customer', 'Contato', 'Nome Contato');
+  const kTelefone  = dk.telefone || fk('Telefone', 'Tel', 'Fone', 'Celular');
+  let kTipoDet     = (stats.keys && stats.keys.kTipo) || dk.tipo || fk('Tipo');
+  const kDiasAb    = (stats.keys && stats.keys.kAberto) || dk.diasAb || fk('Dias Aberto', 'Dias em Aberto', 'Dias Abertos');
+  const kDiasUteis = (stats.keys && stats.keys.kDias) || dk.diasUteis || fk('Dias Úteis Andamento', 'Dias Uteis Andamento', 'Dias Úteis', 'Dias Uteis');
+  const kStatus    = dk.status || fk('Status Checklist', 'Status');
+  if (!kTipoDet) {
+    const kSt = Object.keys(sample).find(k => k.trim().toLowerCase() === 'status');
+    if (kSt && kSt !== kStatus) kTipoDet = kSt;
+  }
+  const kObs       = dk.obs || fk('Observação Comercial', 'Observacao Comercial', 'Observação', 'Observacao', 'OBS', 'Obs');
+
+  const headers = [
+    ['PEDIDO', kPedido],
+    ['CLIENTE', kCliente],
+    ['CUSTOMER - TEL', (kCustomer || kTelefone) ? '__CUST_TEL__' : null],
+    ['TIPO', kTipoDet],
+    ['DIAS ABERTO', kDiasAb],
+    ['DIAS ÚTEIS ANDAMENTO', kDiasUteis],
+    ['STATUS CHECKLIST', kStatus],
+    ['OBS', kObs],
+  ].filter(([, key]) => key);
+
+  const ths = headers.map(([h]) =>
+    `<th style="padding:6px 10px;text-align:left;font-size:10px;font-weight:800;text-transform:uppercase;color:var(--muted);border-bottom:1px solid var(--border2);white-space:nowrap">${h}</th>`
+  ).join('');
+
+  const trs = stats.rows.map(r => {
+    const tds = headers.map(([, key]) => {
+      let val = '—';
+      let titleAttr = '';
+      let extraStyle = ';white-space:nowrap';
+
+      if (key === '__CUST_TEL__') {
+        const nome = kCustomer && r[kCustomer] != null ? String(r[kCustomer]).trim() : '';
+        const tel = kTelefone && r[kTelefone] != null ? String(r[kTelefone]).trim() : '';
+        if (nome || tel) {
+          const full = [nome, tel].filter(Boolean).join(' - ');
+          titleAttr = ` title="${safeEsc(full)}"`;
+          val = nome && tel
+            ? `${safeEsc(nome)} <span style="color:var(--muted);font-size:11px">· ${safeEsc(tel)}</span>`
+            : safeEsc(nome || tel);
+          extraStyle = ';white-space:nowrap;max-width:240px;overflow:hidden;text-overflow:ellipsis';
+        }
+      } else if (key === kDiasAb || key === kDiasUteis) {
+        const rawNum = r[key] != null ? String(r[key]).replace(',', '.').trim() : '';
+        const n = rawNum !== '' ? parseFloat(rawNum) : NaN;
+        if (!isNaN(n)) {
+          val = String(Number.isInteger(n) ? n : n.toFixed(1).replace('.', ','));
+          if (n > 19) extraStyle += ';color:#ef4444;font-weight:800';
+        }
+      } else if (r[key] != null && String(r[key]).trim() !== '') {
+        const rawTxt = String(r[key]).trim();
+        val = safeEsc(rawTxt);
+        if (key === kPedido) {
+          extraStyle += ';font-family:var(--mono);font-weight:800';
+        } else if (key === kCliente || key === kObs) {
+          titleAttr = ` title="${safeEsc(rawTxt)}"`;
+          const maxW = key === kCliente ? '260px' : '340px';
+          extraStyle = `;white-space:nowrap;max-width:${maxW};overflow:hidden;text-overflow:ellipsis`;
+        }
+      }
+
+      let cellBadge = '';
+      if (key === kTipoDet && typeof _fluxolabRowEhTT === 'function' && _fluxolabRowEhTT(r, kTipoDet) && typeof _fluxolabBadgeTT === 'function') {
+        cellBadge = _fluxolabBadgeTT(1, 'xs');
+      }
+      if (key === kStatus && typeof _fluxolabRowStatusUrg === 'function') {
+        const stDet = _fluxolabRowStatusUrg(r);
+        if (stDet === 'TT' && typeof _fluxolabBadgeURGTT === 'function') cellBadge = _fluxolabBadgeURGTT(1, 'xs');
+        else if (stDet === 'URG' && typeof _fluxolabBadgeURG === 'function') cellBadge = _fluxolabBadgeURG(1, 'xs');
+      }
+      if (cellBadge) {
+        val = `<span style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap"><span>${val}</span>${cellBadge}</span>`;
+      }
+      return `<td${titleAttr} style="padding:6px 10px;font-size:12px;line-height:1.25;color:var(--text);border-bottom:1px solid var(--border);vertical-align:middle;text-align:left${extraStyle}">${val}</td>`;
+    }).join('');
+    return `<tr>${tds}</tr>`;
+  }).join('');
+
+  return `<div class="plan-det-wrap"><div class="plan-det-box">
+    <div style="font-size:10px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">${stats.rows.length} pedido(s) / checklist(s) deste modelo</div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr>${ths}</tr></thead>
+        <tbody>${trs}</tbody>
+      </table>
+    </div>
+  </div></div>`;
+}
+window.fluxolabRenderChecklistDetalhes = fluxolabRenderChecklistDetalhes;
+
+function planExpandBtnHtml(tableName, idx, count, isFilled, isExpanded, themeColor) {
+  if (!isFilled || !count) return '';
+  const color = themeColor || _planThemeColor(tableName);
+  return `<button type="button" id="plan-${tableName}-r${idx}-expand-btn" class="plan-expand-btn"
+    onclick="event.stopPropagation();planToggleExpand('${tableName}', ${idx})"
+    title="Clique para expandir os ${count} pedido(s) / checklist(s) deste modelo"
+    style="background:transparent;border:none;outline:none;color:${color};cursor:pointer;user-select:none;padding:5px 6px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;line-height:1"
+    onmouseover="this.style.background='rgba(255,255,255,0.08)'"
+    onmouseout="this.style.background='transparent'">
+    <span id="plan-${tableName}-r${idx}-expand-arr" style="font-size:13px;display:inline-block;transition:transform .2s;${isExpanded ? 'transform:rotate(180deg)' : ''}">▾</span>
+  </button>`;
+}
+
+function planSyncRowExpandState(tableName, idx, rowObj, statsChk) {
+  const canExpand = !!(rowObj && rowObj.modelo && statsChk && statsChk.count > 0);
+  const inpMod = document.getElementById(`plan-${tableName}-r${idx}-modelo`);
+  if (inpMod) inpMod.dataset.hasChk = canExpand ? '1' : '0';
+
+  if (!canExpand && _planExpandedRows[tableName]) _planExpandedRows[tableName].delete(idx);
+  const isExpanded = canExpand && !!(_planExpandedRows[tableName] && _planExpandedRows[tableName].has(idx));
+
+  const wrap = document.getElementById(`plan-${tableName}-r${idx}-expand-wrap`);
+  if (wrap) wrap.innerHTML = planExpandBtnHtml(tableName, idx, statsChk ? statsChk.count : 0, !!(rowObj && rowObj.modelo), isExpanded, _planThemeColor(tableName));
+
+  let detTr = document.getElementById(`plan-${tableName}-det-${idx}`);
+  if (!canExpand) {
+    if (detTr && detTr.parentNode) detTr.parentNode.removeChild(detTr);
+    return;
+  }
+  if (!detTr && inpMod) {
+    const mainTr = inpMod.closest('tr');
+    if (mainTr) {
+      mainTr.insertAdjacentHTML('afterend', `<tr id="plan-${tableName}-det-${idx}" class="plan-det-row" data-plan-det-for="${idx}" style="display:${isExpanded ? '' : 'none'}"><td colspan="13" style="padding:0;border-bottom:1px solid var(--border2)"></td></tr>`);
+      detTr = document.getElementById(`plan-${tableName}-det-${idx}`);
+    }
+  }
+  if (detTr) {
+    const td = detTr.querySelector('td');
+    detTr.style.display = isExpanded ? '' : 'none';
+    if (td) td.innerHTML = isExpanded ? fluxolabRenderChecklistDetalhes(statsChk) : '';
+  }
+}
+
+function planToggleExpand(tableName, idx) {
+  if (!_planExpandedRows[tableName]) _planExpandedRows[tableName] = new Set();
+  const det = document.getElementById(`plan-${tableName}-det-${idx}`);
+  const arr = document.getElementById(`plan-${tableName}-r${idx}-expand-arr`);
+  if (!det) return;
+  const open = det.style.display !== 'none';
+  if (!open) {
+    const td = det.querySelector('td');
+    const row = (_fluxolabPlanejamentoState[tableName] || [])[idx];
+    const statsChk = row && row.modelo ? fluxolabPlanGetChecklistStats(row.modelo) : { rows: [] };
+    if (td) td.innerHTML = fluxolabRenderChecklistDetalhes(statsChk);
+  }
+  det.style.display = open ? 'none' : '';
+  if (arr) {
+    arr.style.display = 'inline-block';
+    arr.style.transition = 'transform .2s';
+    arr.style.transform = open ? '' : 'rotate(180deg)';
+  }
+  if (open) _planExpandedRows[tableName].delete(idx);
+  else _planExpandedRows[tableName].add(idx);
+}
+window.planToggleExpand = planToggleExpand;
+
 function fluxolabBuildPlanRowHtml(tableName, row, idx, themeColor, savedSizes, sameModelColorMap) {
   const tdStyle = 'border-bottom:1px solid var(--border2);border-right:1px solid var(--border2);padding:0;vertical-align:middle';
   const tdLastStyle = 'border-bottom:1px solid var(--border2);padding:0;vertical-align:middle';
@@ -1543,6 +1739,8 @@ function fluxolabBuildPlanRowHtml(tableName, row, idx, themeColor, savedSizes, s
   const statsBol = row.modelo ? fluxolabPlanGetBolsaoStats(row.modelo) : { doca: 0, lab: 0, qual: 0 };
   
   const isFilled = row.modelo ? true : false;
+  const canExpand = isFilled && (statsChk.count || 0) > 0;
+  const isExpanded = canExpand && !!(_planExpandedRows[tableName] && _planExpandedRows[tableName].has(idx));
   const sameModelGrp = (isFilled && sameModelColorMap) ? sameModelColorMap.get(_planNormModel(row.modelo)) : null;
   const rowBg = sameModelGrp ? sameModelGrp.bg : 'transparent';
   const rowBorderLeft = sameModelGrp ? `box-shadow:inset 3px 0 0 ${sameModelGrp.border};` : '';
@@ -1566,8 +1764,8 @@ function fluxolabBuildPlanRowHtml(tableName, row, idx, themeColor, savedSizes, s
   const chkDisplayVal = !isFilled ? '' : (hasManualChk ? row.chk_manual : (statsChk.count || '-'));
   const chkColor = !isFilled ? 'var(--muted)' : (excedente > 0 ? '#f87171' : (effChk > 0 ? '#4ade80' : '#f87171'));
   
-  return `
-      <tr${rowClassAttr} style="background:${rowBg};transition:background .2s;${rowBorderLeft}${rowLightVar}" 
+  let rowHtml = `
+      <tr${rowClassAttr} data-plan-idx="${idx}" style="background:${rowBg};transition:background .2s;${rowBorderLeft}${rowLightVar}" 
           ondragstart="planDragStartTr(event, '${tableName}')" 
           ondragover="planDragOver(event)" 
           ondragleave="planDragLeave(event)"
@@ -1592,11 +1790,12 @@ function fluxolabBuildPlanRowHtml(tableName, row, idx, themeColor, savedSizes, s
         
         <td style="${tdStyle}">
           <div style="display:flex;align-items:center;gap:6px;height:100%;padding:0 8px 0 12px">
-            <input id="plan-${tableName}-r${idx}-modelo" type="text" list="modelos-lista" placeholder="Digite..." value="${String(row.modelo || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" 
+            <input id="plan-${tableName}-r${idx}-modelo" class="plan-modelo-inp" type="text" list="modelos-lista" data-has-chk="${canExpand ? '1' : '0'}" placeholder="Digite..." value="${String(row.modelo || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" 
                    onfocus="${inpFocus}" onblur="${inpBlur}" 
                    oninput="fluxolabUpdateRowElem(this, '${tableName}', 'modelo', false)"
                    onchange="fluxolabUpdateRowElem(this, '${tableName}', 'modelo', true)" 
                    style="flex:1;min-width:0;height:100%;min-height:36px;border:none;background:transparent;text-align:left;font-weight:800;outline:none;font-family:var(--font);font-size:15px;color:${themeColor};padding:0" />
+            <span id="plan-${tableName}-r${idx}-expand-wrap" style="display:inline-flex;align-items:center">${planExpandBtnHtml(tableName, idx, statsChk.count, isFilled, isExpanded, themeColor)}</span>
             <span id="plan-${tableName}-r${idx}-badge" style="display:flex;align-items:center;gap:4px">${planBadgeHtml(statsChk.count, isFilled, statsChk.urgencias, statsChk.trocas, statsChk.urgenciasTT)}</span>
           </div>
         </td>
@@ -1664,6 +1863,14 @@ function fluxolabBuildPlanRowHtml(tableName, row, idx, themeColor, savedSizes, s
         </td>
       </tr>
   `;
+  if (canExpand) {
+    rowHtml += `
+      <tr id="plan-${tableName}-det-${idx}" class="plan-det-row" data-plan-det-for="${idx}" style="display:${isExpanded ? '' : 'none'}">
+        <td colspan="13" style="padding:0;border-bottom:1px solid var(--border2)">${isExpanded ? fluxolabRenderChecklistDetalhes(statsChk) : ''}</td>
+      </tr>
+    `;
+  }
+  return rowHtml;
 }
 
 function fluxolabRenderPlanTable(title, tableName, titleColor, themeColor) {
@@ -1743,6 +1950,13 @@ function _planInjectLightCss(){
   const st = document.createElement('style');
   st.id = 'plan-light-css';
   st.textContent = `
+    #fluxolab-tab-planejamento-panel input.plan-modelo-inp[data-has-chk="1"]::-webkit-calendar-picker-indicator{display:none !important;opacity:0 !important}
+    .plan-expand-btn:focus,.plan-expand-btn:focus-visible{outline:none !important;box-shadow:none !important}
+    .plan-det-wrap{width:0;min-width:100%;max-width:100%;overflow:hidden;box-sizing:border-box}
+    .plan-det-box{background:rgba(0,0,0,.28);padding:8px 12px 10px;border-top:1px dashed var(--border2);text-align:left;width:100%;box-sizing:border-box}
+    .plan-det-box table{width:100%;border-collapse:collapse;box-shadow:none !important;border-radius:6px;overflow:hidden}
+    .plan-det-box thead tr{background:rgba(0,0,0,.25)}
+    .plan-det-box tbody tr:hover td{background:rgba(255,255,255,0.04)}
     .plan-light table{background:#fff !important;border-color:#cbd5e1 !important;box-shadow:0 4px 18px rgba(0,0,0,.12) !important}
     .plan-light table th,.plan-light table td{background:#fff !important;border-color:#cbd5e1 !important}
     .plan-light table tbody tr.plan-same-model{background:var(--same-model-light-bg) !important}
@@ -1758,6 +1972,12 @@ function _planInjectLightCss(){
     .plan-light table button[onclick^="fluxolabClearPlanTable"]{background:#dc2626 !important;color:#fff !important;border-color:#dc2626 !important}
     .plan-light table button.plan-row-del-btn{background:#fef2f2 !important;color:#dc2626 !important;border-color:#fca5a5 !important}
     .plan-light table button.plan-row-del-btn:hover{background:#dc2626 !important;color:#fff !important}
+    .plan-light table button.plan-expand-btn{background:transparent !important;border-color:transparent !important}
+    .plan-light table button.plan-expand-btn:hover{background:#e2e8f0 !important}
+    .plan-light table tr.plan-det-row > td,.plan-light table .plan-det-box{background:#f8fafc !important;border-color:#cbd5e1 !important}
+    .plan-light table .plan-det-box thead tr:first-child th{background:#e2e8f0 !important}
+    .plan-light table .plan-det-box tbody td{background:transparent !important;border-color:#cbd5e1 !important}
+    .plan-light table .plan-det-box tbody tr:hover td{background:#f1f5f9 !important}
     .plan-light table .plan-chk-exc,.plan-light table input.plan-chk-exceeded{color:#dc2626 !important}
     .plan-light table [id$="-colmenu"]{background:#fff !important;border-color:#94a3b8 !important;box-shadow:0 12px 32px rgba(0,0,0,.25) !important}
   `;

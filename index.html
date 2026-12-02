@@ -3144,6 +3144,62 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
           </div>
           <div style="font-size:10px;color:var(--muted);margin-top:6px">Registra na lista abaixo <b>e</b> envia ZPL/RAW pelo spool (sem tela do Chrome). O spool precisa estar online.</div>
         </div>
+        <div id="mov-custom-label-box" style="margin:0 0 12px;padding:12px 14px;border-radius:11px;border:1px solid rgba(245,166,35,.45);background:rgba(245,166,35,.07)">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+            <div>
+              <div style="font-size:12px;font-weight:800;color:var(--warn)">✏️ Etiqueta personalizada — Aguardando Peças</div>
+              <div style="font-size:10px;color:var(--muted);margin-top:2px">Monte uma etiqueta 10 × 15 cm escrevendo o que a máquina está aguardando. Imprime pelo spool (se online) ou direto pelo navegador.</div>
+            </div>
+            <button type="button" id="mov-custom-puxar-btn" onclick="movCustomCarregarPecasSelb()" style="display:none;background:rgba(245,166,35,.16);border:1px solid rgba(245,166,35,.55);border-radius:8px;color:var(--warn);font-family:var(--font);font-size:11px;font-weight:700;padding:5px 10px;cursor:pointer">⚡ Puxar peças do sistema</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start">
+            <div style="flex:1 1 540px;min-width:260px">
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-bottom:8px">
+                <label style="font-size:10px;color:var(--muted);font-weight:700;display:flex;flex-direction:column;gap:4px">Título
+                  <input id="mov-custom-titulo" value="AGUARDANDO PEÇAS" maxlength="45" oninput="atualizarPreviewEtiquetaPersonalizada()" style="width:180px;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;color:var(--text);font-family:var(--font);font-size:12px;font-weight:700;padding:6px 8px">
+                </label>
+                <label style="font-size:10px;color:var(--muted);font-weight:700;display:flex;flex-direction:column;gap:4px">SELB
+                  <input id="mov-custom-selb" placeholder="Ex: 868X" maxlength="24" oninput="movCustomAutoFillEquip(this.value)" style="width:110px;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;color:var(--text);font-family:var(--mono);font-size:12px;font-weight:700;text-transform:uppercase;padding:6px 8px">
+                </label>
+                <label style="font-size:10px;color:var(--muted);font-weight:700;display:flex;flex-direction:column;gap:4px;flex:1 1 200px;min-width:170px">Equipamento / Modelo
+                  <input id="mov-custom-equip" placeholder="Preenche pelo SELB ou digite..." maxlength="90" oninput="this.dataset.manual='1';atualizarPreviewEtiquetaPersonalizada()" style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;color:var(--text);font-family:var(--font);font-size:12px;padding:6px 8px">
+                </label>
+                <label style="font-size:10px;color:var(--muted);font-weight:700;display:flex;flex-direction:column;gap:4px">Setor / Origem
+                  <input id="mov-custom-de" list="mov-custom-setores-list" placeholder="Ex: Montagem" maxlength="40" oninput="atualizarPreviewEtiquetaPersonalizada()" style="width:130px;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;color:var(--text);font-family:var(--font);font-size:12px;padding:6px 8px">
+                </label>
+                <label style="font-size:10px;color:var(--muted);font-weight:700;display:flex;flex-direction:column;gap:4px">Situação / Destino
+                  <input id="mov-custom-para" list="mov-custom-setores-list" value="Aguardando Peças" maxlength="40" oninput="atualizarPreviewEtiquetaPersonalizada()" style="width:155px;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;color:var(--text);font-family:var(--font);font-size:12px;padding:6px 8px">
+                </label>
+              </div>
+              <datalist id="mov-custom-setores-list">
+                <option value="Aguardando Peças">
+                <option value="Montagem">
+                <option value="Limpeza">
+                <option value="Complexa">
+                <option value="Desmembramento">
+                <option value="Eletrônica">
+                <option value="Qualidade">
+                <option value="Estoque">
+              </datalist>
+              <label style="font-size:10px;color:var(--muted);font-weight:700;display:flex;flex-direction:column;gap:4px">O que a máquina está aguardando (Peças / Observações)
+                <textarea id="mov-custom-pecas" rows="3" maxlength="600" placeholder="Digite aqui as peças ou o que a máquina está aguardando...&#10;Dica: coloque 1 peça por linha para sair em lista numerada na etiqueta." oninput="atualizarPreviewEtiquetaPersonalizada()" style="width:100%;resize:vertical;min-height:66px;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;color:var(--text);font-family:var(--font);font-size:12px;line-height:1.4;padding:8px 10px"></textarea>
+              </label>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px">
+                <button type="button" onclick="imprimirEtiquetaPersonalizada(false)" style="background:linear-gradient(135deg,#d97706,#b45309);border:1px solid rgba(251,191,36,.6);border-radius:9px;color:#fff;font-family:var(--font);font-size:12px;font-weight:800;padding:8px 14px;cursor:pointer">🖨️ Imprimir etiqueta</button>
+                <button type="button" onclick="imprimirEtiquetaPersonalizada(true)" style="background:rgba(245,166,35,.15);border:1px solid rgba(245,166,35,.5);border-radius:9px;color:var(--warn);font-family:var(--font);font-size:12px;font-weight:700;padding:8px 12px;cursor:pointer">🖥️ Imprimir no navegador</button>
+                <button type="button" onclick="limparEtiquetaPersonalizada()" style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--muted);font-family:var(--font);font-size:11px;font-weight:700;padding:8px 11px;cursor:pointer">🧹 Limpar</button>
+                <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;font-weight:600;margin-left:auto">
+                  <input type="checkbox" id="mov-custom-registrar" checked style="width:14px;height:14px;cursor:pointer;accent-color:#f5a623">
+                  Registrar na lista abaixo
+                </label>
+              </div>
+            </div>
+            <div style="flex:0 0 210px;width:210px;max-width:100%">
+              <div style="font-size:10px;color:var(--muted);font-weight:700;margin-bottom:4px">Pré-visualização (10 × 15 cm)</div>
+              <div id="mov-custom-preview" style="aspect-ratio:10/15;background:#fff;color:#111;border:2px solid rgba(245,166,35,.75);border-radius:8px;padding:9px;display:flex;flex-direction:column;gap:4px;overflow:hidden;box-shadow:0 4px 16px rgba(0,0,0,.32);font-family:Arial,sans-serif"></div>
+            </div>
+          </div>
+        </div>
         <div id="mov-etiq-dia-bar" style="display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap">
           <span id="mov-etiq-dia-label" style="font-size:11px;font-weight:800;color:#e879f9;background:rgba(232,121,249,.12);border:1px solid rgba(232,121,249,.35);border-radius:8px;padding:4px 10px">Hoje</span>
           <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px;font-weight:600">
@@ -5226,9 +5282,9 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="supabase-compat-shim.js?v=5"></script>
-<script src="app.js?v=112"></script>
-<script src="planejamento.js?v=17"></script>
-<script src="pendencias.js?v=18"></script>
+<script src="app.js?v=113"></script>
+<script src="planejamento.js?v=21"></script>
+<script src="pendencias.js?v=20"></script>
 
 
 <!-- ═══ ALERTA FIXO: SELB EM ANDAMENTO (Complexa / Montagem / Limpeza) ═══ -->

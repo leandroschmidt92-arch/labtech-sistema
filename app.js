@@ -166,6 +166,7 @@ function _fluxolabLogEntry(selb, de, para, equipamento, detalhes) {
     motivo:     det.motivo || '',
     solicitacaoPecas: det.solicitacaoPecas || '',
   };
+  if (det.titulo) entry.titulo = det.titulo;
   // Push para Supabase com retry em caso de falha
   _db.ref('/fluxolab_log').push(entry).catch(err => {
     console.warn('[FluxoLAB Log] Falha ao salvar entrada no Supabase:', err);
@@ -179,6 +180,7 @@ function _fluxolabLogEntry(selb, de, para, equipamento, detalhes) {
   _fluxolabRenderLog();
   _processarNovasEtiquetasMovimentacao(entry);
   renderEtiquetasMovimentacao();
+  return entry;
 }
 
 // Contador de entradas novas desde última abertura do log
@@ -320,11 +322,12 @@ function _fluxolabRenderLog() {
     const equipShort = entry.equipamento ? entry.equipamento.replace(/MULTIFUNCIONAL\s*/i,'MF ').replace(/IMPRESSORA\s*/i,'IMP ') : '';
 
     const TIPO_META = {
-      inicio:      { label: 'Início',    color: '#22d3ee' },
-      finalizar:   { label: 'Finalizado', color: '#4ade80' },
-      manual:      { label: 'Manual',    color: '#f5a623' },
-      auditoria:   { label: 'Auditoria', color: '#a78bfa' },
-      movimentacao:{ label: 'Movimentação', color: 'var(--muted)' },
+      inicio:        { label: 'Início',        color: '#22d3ee' },
+      finalizar:     { label: 'Finalizado',    color: '#4ade80' },
+      manual:        { label: 'Manual',        color: '#f5a623' },
+      auditoria:     { label: 'Auditoria',     color: '#a78bfa' },
+      personalizada: { label: 'Personalizada', color: '#e879f9' },
+      movimentacao:  { label: 'Movimentação',  color: 'var(--muted)' },
     };
     const RES_META = {
       ok:         { label: 'Aprovado',   color: '#4ade80' },
@@ -7360,6 +7363,27 @@ function toggleAutoPrintPecas(checked){
   try { localStorage.setItem('pecas_auto_print', checked ? '1' : '0'); } catch(e){}
 }
 
+function _buildSelbBarcodeSvg(selbCode, wrapClass){
+  if(!selbCode || !/^[\x20-\x7E]+$/.test(selbCode) || typeof JsBarcode === 'undefined' || typeof document === 'undefined') return '';
+  try {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    JsBarcode(svg, selbCode, {
+      format: 'CODE128', displayValue: false, margin: 0,
+      width: 2, height: 60, background: 'transparent', lineColor: '#000'
+    });
+    const w = (svg.getAttribute('width') || '160').replace('px', '');
+    const h = (svg.getAttribute('height') || '60').replace('px', '');
+    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+    svg.removeAttribute('width');
+    svg.removeAttribute('height');
+    svg.setAttribute('preserveAspectRatio', 'none');
+    const cls = wrapClass || 'peca-barcode-wrap';
+    return '<div class="' + cls + '">' + svg.outerHTML + '</div>';
+  } catch(e){
+    return '';
+  }
+}
+
 function _htmlDocumentoImpressaoPeca(itens){
   const list = Array.isArray(itens) ? itens.filter(Boolean) : [];
   if(!list.length){
@@ -7420,26 +7444,6 @@ function _htmlDocumentoImpressaoPeca(itens){
     .peca-etiq-label footer { font-size: 8pt; border-top: 1px solid #111; padding-top: 1.5mm; margin-top: auto; flex-shrink: 0; }
   `;
 
-  function buildSelbBarcodeSvg(selbCode){
-    if(!selbCode || !/^[\x20-\x7E]+$/.test(selbCode) || typeof JsBarcode === 'undefined' || typeof document === 'undefined') return '';
-    try {
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      JsBarcode(svg, selbCode, {
-        format: 'CODE128', displayValue: false, margin: 0,
-        width: 2, height: 60, background: 'transparent', lineColor: '#000'
-      });
-      const w = (svg.getAttribute('width') || '160').replace('px', '');
-      const h = (svg.getAttribute('height') || '60').replace('px', '');
-      svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
-      svg.removeAttribute('width');
-      svg.removeAttribute('height');
-      svg.setAttribute('preserveAspectRatio', 'none');
-      return '<div class="peca-barcode-wrap">' + svg.outerHTML + '</div>';
-    } catch(e){
-      return '';
-    }
-  }
-
   const body = [...gruposMap.values()].map(function(grupo){
     const ordenado = grupo.slice().sort(function(a, b){ return (Number(a.ts) || 0) - (Number(b.ts) || 0); });
     const ref = ordenado[ordenado.length - 1] || ordenado[0];
@@ -7469,7 +7473,7 @@ function _htmlDocumentoImpressaoPeca(itens){
       boxContent = '<small>PEÇAS SOLICITADAS</small><div class="peca-items-list">' + linhas + '</div>';
     }
 
-    const barcodeHtml = n <= 18 ? buildSelbBarcodeSvg(selb) : '';
+    const barcodeHtml = n <= 18 ? _buildSelbBarcodeSvg(selb, 'peca-barcode-wrap') : '';
     return '<div class="peca-etiq-label" data-density="' + density + '">'
       + '<div class="title">' + title + '</div>'
       + '<div class="selb">' + esc(selb) + '</div>'
@@ -34376,6 +34380,9 @@ if (typeof window.togglePecasSection !== 'function') {
     // Ajusta margin-bottom do elemento pai (cabeçalho imediatamente anterior)
     var header = body.previousElementSibling;
     if (header) header.style.marginBottom = collapsed ? '12px' : '0';
+    if (bodyId === 'pecas-etq-body' && collapsed && typeof atualizarPreviewEtiquetaPersonalizada === 'function') {
+      atualizarPreviewEtiquetaPersonalizada();
+    }
     try { localStorage.setItem('pecas-section-' + bodyId, collapsed ? '1' : '0'); } catch(e){}
   };
 
@@ -34405,6 +34412,9 @@ if (typeof window.togglePecasSection !== 'function') {
           if (saved === null) try { localStorage.setItem('pecas-section-' + id, '0'); } catch(e){}
         }
       });
+      if (typeof atualizarPreviewEtiquetaPersonalizada === 'function') {
+        atualizarPreviewEtiquetaPersonalizada();
+      }
     }
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', restore);
@@ -34961,6 +34971,10 @@ function _setorPodeEtiquetaMovimentacao(setor) {
 }
 
 function _isEtiquetaMovimentacaoManual(item){
+  if (!item) return false;
+  if (item.tipo === 'personalizada') {
+    return !!(item.selb || item.motivo || item.solicitacaoPecas || item.equipamento);
+  }
   if (!_isMovimentacaoComDestino(item)) return false;
   // Só Montagem, Limpeza, Complexa, Desmembramento e Eletrônica
   if (!_setorPodeEtiquetaMovimentacao(item.setor)) return false;
@@ -35027,21 +35041,24 @@ function _processarNovasEtiquetasMovimentacao(entry){
   if(_movEtiquetasKnownKeys.has(key)) return;
   _movEtiquetasKnownKeys.add(key);
   renderEtiquetasMovimentacao();
+  if (entry.tipo === 'personalizada') return;
   _enqueueAutoPrintMovimentacao([entry]);
 }
 
 function _detectarNovasEtiquetasMovimentacao(){
   const hoje = _movEtiquetaHojeIso();
   const novas = [];
+  let mudou = false;
   _etiquetasMovimentacaoManuais().forEach(item => {
     if (_movEtiquetaIsoDia(item.ts) !== hoje) return;
     const key = _etiquetaMovKey(item);
     if(_movEtiquetasKnownKeys.has(key)) return;
     _movEtiquetasKnownKeys.add(key);
-    novas.push(item);
+    mudou = true;
+    if (item.tipo !== 'personalizada') novas.push(item);
   });
+  if(mudou) renderEtiquetasMovimentacao();
   if(novas.length){
-    renderEtiquetasMovimentacao();
     _enqueueAutoPrintMovimentacao(novas);
   }
 }
@@ -35141,20 +35158,25 @@ function _renderMovEtiquetasDiaBar(visiveis) {
 }
 
 function _htmlLinhaEtiquetaMov(item, index) {
-  const motivo = item.motivo || item.solicitacaoPecas || 'Movimentação ao finalizar o SELB';
+  const isPers = item.tipo === 'personalizada';
+  const motivo = item.motivo || item.solicitacaoPecas || (isPers ? 'Aguardando peças' : 'Movimentação ao finalizar o SELB');
+  const motivoInline = String(motivo).replace(/\r?\n/g, ' · ');
   const data = new Date(item.ts || Date.now()).toLocaleString('pt-BR', { dateStyle:'short', timeStyle:'short' });
   const key = _etiquetaMovKey(item);
   const impressa = _etiquetaMovJaImpressa(key);
   const statusHtml = impressa
     ? '<span style="font-size:10px;font-weight:800;color:#4ade80">✓ Impressa</span>'
     : '<span style="font-size:10px;font-weight:800;color:#e879f9">Pendente</span>';
+  const persBadge = isPers
+    ? ' <span style="background:rgba(245,166,35,.18);color:var(--warn);border-radius:4px;font-size:9px;font-weight:800;padding:1px 5px">PERS.</span>'
+    : '';
   return `<tr style="${impressa ? 'opacity:.72' : ''}">
     <td style="font-family:var(--mono);font-size:11px">${esc(data)}</td>
-    <td style="font-family:var(--mono);font-weight:800;color:#e879f9">${esc(item.selb || '—')}</td>
+    <td style="font-family:var(--mono);font-weight:800;color:${isPers ? 'var(--warn)' : '#e879f9'}">${esc(item.selb || '—')}${persBadge}</td>
     <td style="font-size:12px;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(item.equipamento || '')}">${esc(item.equipamento || '—')}</td>
     <td style="font-size:11px;font-weight:700">${esc(_etiquetaBolsaoLabel(item.de))}</td>
     <td style="font-size:11px;font-weight:700">${esc(_etiquetaBolsaoLabel(item.para))}</td>
-    <td style="font-size:11px;max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(motivo)}">${esc(motivo)}</td>
+    <td style="font-size:11px;max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(motivo)}">${esc(motivoInline)}</td>
     <td style="font-size:11px;color:var(--muted)">${esc(item.user || 'Sistema')}</td>
     <td style="text-align:center">${statusHtml}</td>
     <td style="text-align:center">
@@ -35176,17 +35198,22 @@ function renderEtiquetasMovimentacao(){
   if(chkAuto) chkAuto.checked = _autoPrintMovimentacaoEnabled();
 
   _renderMovEtiquetasDiaBar(visiveis);
+  if(typeof atualizarPreviewEtiquetaPersonalizada === 'function') {
+    const pv = document.getElementById('mov-custom-preview');
+    if (pv && !pv.innerHTML) atualizarPreviewEtiquetaPersonalizada();
+  }
 
   const lista = document.getElementById('pecas-etiquetas-movimentacao-lista');
-  if(!lista) return;
-  if(!visiveis.length){
-    const msg = _movEtiquetasViewIsoAtual() === _movEtiquetaHojeIso()
-      ? 'Nenhuma movimentação (não aprovada) registrada hoje.'
-      : 'Nenhuma movimentação neste dia.';
-    lista.innerHTML = '<tr><td colspan="9" class="empty">' + msg + '</td></tr>';
-    return;
+  if(lista){
+    if(!visiveis.length){
+      const msg = _movEtiquetasViewIsoAtual() === _movEtiquetaHojeIso()
+        ? 'Nenhuma movimentação (não aprovada) registrada hoje.'
+        : 'Nenhuma movimentação neste dia.';
+      lista.innerHTML = '<tr><td colspan="9" class="empty">' + msg + '</td></tr>';
+    } else {
+      lista.innerHTML = visiveis.slice(0, 100).map((item, index) => _htmlLinhaEtiquetaMov(item, index)).join('');
+    }
   }
-  lista.innerHTML = visiveis.slice(0, 100).map((item, index) => _htmlLinhaEtiquetaMov(item, index)).join('');
 
   const modalLista = document.getElementById('etiquetas-movimentacao-lista');
   if(modalLista){
@@ -35194,15 +35221,19 @@ function renderEtiquetasMovimentacao(){
       modalLista.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:38px 18px;color:var(--muted);font-size:13px">Nenhuma etiqueta de movimentação neste dia.</div>';
     } else {
       modalLista.innerHTML = visiveis.slice(0, 100).map((item, index) => {
-        const motivo = item.motivo || item.solicitacaoPecas || 'Movimentação ao finalizar o SELB';
+        const isPers = item.tipo === 'personalizada';
+        const tituloCard = item.titulo || item.obs || (isPers ? 'AGUARDANDO PEÇAS' : 'ETIQUETA DE MOVIMENTAÇÃO');
+        const motivo = item.motivo || item.solicitacaoPecas || (isPers ? 'Aguardando peças' : 'Movimentação ao finalizar o SELB');
         const data = new Date(item.ts || Date.now()).toLocaleString('pt-BR', { dateStyle:'short', timeStyle:'short' });
-        return `<div style="aspect-ratio:1.5;background:#fff;color:#151515;border:2px solid #e879f9;border-radius:9px;padding:15px;display:flex;flex-direction:column;gap:8px;box-shadow:0 4px 16px rgba(0,0,0,.22);min-width:0">
-          <div style="font-size:10px;font-weight:900;letter-spacing:.08em;color:#7e215d">ETIQUETA DE MOVIMENTAÇÃO</div>
+        const bordaCor = isPers ? '#f5a623' : '#e879f9';
+        const destCor = isPers ? '#b45309' : '#7e215d';
+        return `<div style="aspect-ratio:1.5;background:#fff;color:#151515;border:2px solid ${bordaCor};border-radius:9px;padding:15px;display:flex;flex-direction:column;gap:8px;box-shadow:0 4px 16px rgba(0,0,0,.22);min-width:0">
+          <div style="font-size:10px;font-weight:900;letter-spacing:.08em;color:${destCor}">${esc(tituloCard)}</div>
           <div style="font-family:var(--mono);font-size:20px;font-weight:900;line-height:1">${esc(item.selb || '—')}</div>
           <div style="font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(item.equipamento || '—')}</div>
-          <div style="display:grid;grid-template-columns:1fr 22px 1fr;gap:5px;align-items:center;border-block:1px solid #bbb;padding:7px 0"><div><div style="font-size:8px;font-weight:900;color:#666">SAIU DE</div><div style="font-size:11px;font-weight:900">${esc(_etiquetaBolsaoLabel(item.de))}</div></div><div style="font-size:19px;text-align:center;color:#7e215d">→</div><div><div style="font-size:8px;font-weight:900;color:#666">VAI PARA</div><div style="font-size:11px;font-weight:900">${esc(_etiquetaBolsaoLabel(item.para))}</div></div></div>
-          <div style="font-size:8px;font-weight:900;color:#666">MOTIVO / SOLICITAÇÃO DE PEÇA</div><div style="font-size:10px;font-weight:700;line-height:1.22;flex:1;overflow:auto">${esc(motivo)}</div>
-          <div style="display:flex;justify-content:space-between;gap:6px;align-items:end;font-size:8px;color:#555"><span>${data}<br>${esc(item.user || 'Sistema')}</span><button onclick="imprimirEtiquetaMovimentacao(${index})" style="background:#7e215d;border:none;border-radius:5px;color:#fff;font-family:var(--font);font-size:9px;font-weight:800;padding:6px 8px;cursor:pointer">🖨️ Imprimir</button></div>
+          <div style="display:grid;grid-template-columns:1fr 22px 1fr;gap:5px;align-items:center;border-block:1px solid #bbb;padding:7px 0"><div><div style="font-size:8px;font-weight:900;color:#666">SAIU DE</div><div style="font-size:11px;font-weight:900">${esc(_etiquetaBolsaoLabel(item.de))}</div></div><div style="font-size:19px;text-align:center;color:${destCor}">→</div><div><div style="font-size:8px;font-weight:900;color:#666">VAI PARA</div><div style="font-size:11px;font-weight:900">${esc(_etiquetaBolsaoLabel(item.para))}</div></div></div>
+          <div style="font-size:8px;font-weight:900;color:#666">MOTIVO / SOLICITAÇÃO DE PEÇA</div><div style="font-size:10px;font-weight:700;line-height:1.22;flex:1;overflow:auto;white-space:pre-line">${esc(motivo)}</div>
+          <div style="display:flex;justify-content:space-between;gap:6px;align-items:end;font-size:8px;color:#555"><span>${data}<br>${esc(item.user || 'Sistema')}</span><button onclick="imprimirEtiquetaMovimentacao(${index})" style="background:${destCor};border:none;border-radius:5px;color:#fff;font-family:var(--font);font-size:9px;font-weight:800;padding:6px 8px;cursor:pointer">🖨️ Imprimir</button></div>
         </div>`;
       }).join('');
     }
@@ -35267,8 +35298,11 @@ function _etiquetaTextoSeguro(valor){
 
 function _htmlEtiquetasMovimentacao(itens){
   return itens.map(item => {
-    const motivo = item.motivo || item.solicitacaoPecas || 'Movimentação manual ao finalizar o SELB';
-    return `<section class="mov-etiq-label"><div class="title">ETIQUETA DE MOVIMENTAÇÃO</div><div class="selb">${_etiquetaTextoSeguro(item.selb)}</div><div class="equip">${_etiquetaTextoSeguro(item.equipamento)}</div><div class="route"><div><small>SAIU DE</small><strong>${_etiquetaTextoSeguro(_etiquetaBolsaoLabel(item.de))}</strong></div><span>→</span><div><small>VAI PARA</small><strong>${_etiquetaTextoSeguro(_etiquetaBolsaoLabel(item.para))}</strong></div></div><div class="reason"><small>MOTIVO / SOLICITAÇÃO DE PEÇA</small><b>${_etiquetaTextoSeguro(motivo)}</b></div><footer>${_etiquetaTextoSeguro(new Date(item.ts || Date.now()).toLocaleString('pt-BR'))} · ${_etiquetaTextoSeguro(item.user || 'Sistema')}</footer></section>`;
+    const isPers = item.tipo === 'personalizada';
+    const titulo = item.titulo || item.obs || (isPers ? 'AGUARDANDO PEÇAS' : 'ETIQUETA DE MOVIMENTAÇÃO');
+    const motivo = item.motivo || item.solicitacaoPecas || (isPers ? 'Aguardando peças' : 'Movimentação manual ao finalizar o SELB');
+    const subLabel = isPers ? 'PEÇAS / O QUE ESTÁ AGUARDANDO' : 'MOTIVO / SOLICITAÇÃO DE PEÇA';
+    return `<section class="mov-etiq-label"><div class="title">${_etiquetaTextoSeguro(titulo)}</div><div class="selb">${_etiquetaTextoSeguro(item.selb)}</div><div class="equip">${_etiquetaTextoSeguro(item.equipamento)}</div><div class="route"><div><small>SAIU DE</small><strong>${_etiquetaTextoSeguro(_etiquetaBolsaoLabel(item.de))}</strong></div><span>→</span><div><small>VAI PARA</small><strong>${_etiquetaTextoSeguro(_etiquetaBolsaoLabel(item.para))}</strong></div></div><div class="reason"><small>${subLabel}</small><b>${_etiquetaTextoSeguro(motivo)}</b></div><footer>${_etiquetaTextoSeguro(new Date(item.ts || Date.now()).toLocaleString('pt-BR'))} · ${_etiquetaTextoSeguro(item.user || 'Sistema')}</footer></section>`;
   }).join('');
 }
 
@@ -35290,7 +35324,7 @@ function _htmlDocumentoImpressaoMov(itens){
     .mov-etiq-label .route span { text-align: center; font-size: 26pt; font-weight: bold; }
     .mov-etiq-label .route strong { font-size: 17pt; }
     .mov-etiq-label .reason { display: flex; flex-direction: column; gap: 2mm; flex: 1; }
-    .mov-etiq-label .reason b { font-size: 14pt; line-height: 1.3; }
+    .mov-etiq-label .reason b { font-size: 14pt; line-height: 1.3; white-space: pre-line; word-break: break-word; }
     .mov-etiq-label small { font-size: 9pt; font-weight: bold; letter-spacing: .4px; }
     .mov-etiq-label footer { font-size: 9pt; border-top: 1px solid #111; padding-top: 3mm; }
   `;
@@ -35379,8 +35413,29 @@ async function _enviarParaAgenteImpressao(itens){
   }
 }
 
-function _imprimirEtiquetaIframeOculto(itens, opts){
+function _abrirJanelaImpressaoFallback(docHtml, opts){
   opts = opts || {};
+  try {
+    const win = window.open('', '_blank', 'width=460,height=680');
+    if (!win) return false;
+    win.document.write(docHtml);
+    win.document.close();
+    setTimeout(() => {
+      try { win.focus(); win.print(); } catch (e) {}
+      if (opts.onAfterPrint) opts.onAfterPrint();
+    }, 250);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function _imprimirDocHtmlIframeOculto(docHtml, opts){
+  opts = opts || {};
+  if (typeof document === 'undefined') {
+    if (opts.onCancel) opts.onCancel();
+    return;
+  }
   let iframe = document.getElementById('mov-print-iframe');
   if (!iframe) {
     iframe = document.createElement('iframe');
@@ -35390,7 +35445,6 @@ function _imprimirEtiquetaIframeOculto(itens, opts){
     document.body.appendChild(iframe);
   }
 
-  const docHtml = _htmlDocumentoImpressaoMov(itens);
   let finished = false;
   const finish = (printed) => {
     if (finished) return;
@@ -35401,7 +35455,10 @@ function _imprimirEtiquetaIframeOculto(itens, opts){
     } catch (e) {}
     try { iframe.srcdoc = ''; } catch (e) {}
     if (printed && opts.onAfterPrint) opts.onAfterPrint();
-    else if (!printed && opts.onCancel) opts.onCancel();
+    else if (!printed) {
+      if (_abrirJanelaImpressaoFallback(docHtml, opts)) return;
+      if (opts.onCancel) opts.onCancel();
+    }
   };
   const onAfter = () => finish(true);
 
@@ -35425,6 +35482,10 @@ function _imprimirEtiquetaIframeOculto(itens, opts){
   } catch (e) {
     finish(false);
   }
+}
+
+function _imprimirEtiquetaIframeOculto(itens, opts){
+  return _imprimirDocHtmlIframeOculto(_htmlDocumentoImpressaoMov(itens), opts);
 }
 
 // Spool invisível: SOMENTE agente local (nunca abre o diálogo do Chrome)
@@ -35502,7 +35563,17 @@ function _abrirImpressaoEtiquetas(itens, opts){
 
 function imprimirEtiquetaMovimentacao(index){
   const item = _movEtiquetasListaAtual[index];
-  if(item) _abrirImpressaoEtiquetas([item]);
+  if(!item) return;
+  if (item.tipo === 'personalizada') {
+    _imprimirHtmlEtiquetaPersonalizada(item, {
+      onAfterPrint: () => {
+        _marcarEtiquetaMovImpressa(_etiquetaMovKey(item));
+        renderEtiquetasMovimentacao();
+      }
+    });
+    return;
+  }
+  _abrirImpressaoEtiquetas([item]);
 }
 function imprimirTodasEtiquetasMovimentacao(){ _abrirImpressaoEtiquetas(_movEtiquetasListaAtual.slice(0, 100)); }
 
@@ -35589,6 +35660,354 @@ async function testarSpoolEtiquetaMovimentacao(){
   _mostrarToastMovPrint(ok
     ? ('🧪 Registrado e impresso: ' + selb)
     : ('🧪 Registrado na lista — falha ao enviar à impressora'));
+}
+
+// ── ETIQUETA PERSONALIZADA (AGUARDANDO PEÇAS) ─────────────────────────────
+let _movCustomPrinting = false;
+
+function _movCustomBuscarEquipamento(selbUp){
+  if (!selbUp) return '';
+  if (typeof getEquipName === 'function') {
+    const direto = getEquipName(selbUp);
+    if (direto) return direto;
+  }
+  if (typeof history !== 'undefined' && Array.isArray(history)) {
+    const h = history.find(r => r && String(r.selb || '').toUpperCase().trim() === selbUp && r.equipamento);
+    if (h) return h.equipamento;
+  }
+  if (typeof _solicitacoesPecas !== 'undefined' && _solicitacoesPecas) {
+    const p = Object.values(_solicitacoesPecas).find(r => r && String(r.selb || '').toUpperCase().trim() === selbUp && r.equipamento);
+    if (p) return p.equipamento;
+  }
+  if (typeof _maquinasA !== 'undefined' && _maquinasA) {
+    const m = Object.values(_maquinasA).find(r => r && String(r.selb || '').toUpperCase().trim() === selbUp && r.equipamento);
+    if (m) return m.equipamento;
+  }
+  return '';
+}
+
+function _movCustomBuscarPecasSistema(selbUp){
+  if (!selbUp || typeof _solicitacoesPecas === 'undefined' || !_solicitacoesPecas) return [];
+  return Object.values(_solicitacoesPecas)
+    .filter(p => p && String(p.selb || '').toUpperCase().trim() === selbUp && !p.removida && !p.cancelada)
+    .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+}
+
+function movCustomAutoFillEquip(rawVal){
+  const selbUp = String(rawVal || '').trim().toUpperCase();
+  const equipEl = document.getElementById('mov-custom-equip');
+  if (equipEl) {
+    const found = selbUp.length >= 3 ? _movCustomBuscarEquipamento(selbUp) : '';
+    const autoPrev = equipEl.dataset.autoValue || '';
+    const canOverwrite = !equipEl.dataset.manual || !equipEl.value.trim() || equipEl.value === autoPrev;
+    if (canOverwrite) {
+      equipEl.value = found || '';
+      equipEl.dataset.autoValue = found || '';
+      delete equipEl.dataset.manual;
+    }
+  }
+  const puxarBtn = document.getElementById('mov-custom-puxar-btn');
+  if (puxarBtn) {
+    const pcs = selbUp.length >= 3 ? _movCustomBuscarPecasSistema(selbUp) : [];
+    if (pcs.length) {
+      puxarBtn.style.display = 'inline-block';
+      puxarBtn.textContent = '⚡ Puxar ' + pcs.length + ' peça(s) do sistema';
+    } else {
+      puxarBtn.style.display = 'none';
+    }
+  }
+  atualizarPreviewEtiquetaPersonalizada();
+}
+
+function movCustomCarregarPecasSelb(){
+  const selbEl = document.getElementById('mov-custom-selb');
+  const pecasEl = document.getElementById('mov-custom-pecas');
+  if (!selbEl || !pecasEl) return;
+  const selbUp = String(selbEl.value || '').trim().toUpperCase();
+  const pcs = _movCustomBuscarPecasSistema(selbUp);
+  if (!pcs.length) {
+    _mostrarToastMovPrint('⚠️ Nenhuma peça encontrada no sistema para ' + (selbUp || 'este SELB'));
+    return;
+  }
+  const linhas = pcs.map(p => (p.peca || '') + (p.quantidade > 1 ? ' x' + p.quantidade : '') + (p.obs ? ' — ' + p.obs : '')).filter(Boolean);
+  pecasEl.value = linhas.join('\n');
+  pecasEl.focus();
+  atualizarPreviewEtiquetaPersonalizada();
+}
+
+function _movCustomNormalizarItem(raw){
+  const r = raw || {};
+  const pecasRaw = String(r.pecas !== undefined ? r.pecas : (r.motivo || r.solicitacaoPecas || '')).trim();
+  const linhas = pecasRaw ? pecasRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean) : [];
+  const defaultUser = (typeof currentUser !== 'undefined' && currentUser && (currentUser.name || currentUser.nome)) || 'Operador';
+  const selbRaw = String(r.selb || '').trim().toUpperCase();
+  const selbClean = (selbRaw === '—' || selbRaw === '?') ? '' : selbRaw;
+  return {
+    tipo: 'personalizada',
+    titulo: String(r.titulo || r.obs || 'AGUARDANDO PEÇAS').trim() || 'AGUARDANDO PEÇAS',
+    selb: selbClean,
+    equipamento: String(r.equipamento || '').trim(),
+    de: String(r.de || '').trim(),
+    para: String(r.para !== undefined ? r.para : 'Aguardando Peças').trim(),
+    pecas: pecasRaw,
+    motivo: pecasRaw || 'Aguardando peças',
+    solicitacaoPecas: pecasRaw || 'Aguardando peças',
+    linhas,
+    user: String(r.user || defaultUser).trim(),
+    ts: r.ts || Date.now(),
+  };
+}
+
+function _movCustomColetarDados(){
+  const getVal = id => {
+    const el = document.getElementById(id);
+    return el ? String(el.value || '').trim() : '';
+  };
+  return _movCustomNormalizarItem({
+    titulo: getVal('mov-custom-titulo') || 'AGUARDANDO PEÇAS',
+    selb: getVal('mov-custom-selb'),
+    equipamento: getVal('mov-custom-equip'),
+    de: getVal('mov-custom-de'),
+    para: getVal('mov-custom-para'),
+    pecas: getVal('mov-custom-pecas'),
+    ts: Date.now(),
+  });
+}
+
+function _htmlEtiquetaPersonalizadaConteudo(rawItem, opts){
+  const d = _movCustomNormalizarItem(rawItem);
+  const compact = !!(opts && opts.compact);
+  const n = d.linhas.length;
+  const density = n <= 1 ? 'single' : (n <= 5 ? 'few' : (n <= 10 ? 'medium' : 'many'));
+  const tsStr = new Date(d.ts).toLocaleString('pt-BR');
+
+  let boxInner = '';
+  if (n > 1) {
+    boxInner = '<div class="cust-items-list">' + d.linhas.map((linha, idx) =>
+      '<div class="cust-item"><b>' + (idx + 1) + '.</b> ' + _etiquetaTextoSeguro(linha) + '</div>'
+    ).join('') + '</div>';
+  } else {
+    const texto = d.linhas[0] || (compact ? 'Digite o que a máquina está aguardando...' : 'Aguardando peças');
+    const mutedStyle = (compact && !d.pecas) ? ' style="color:#888;font-weight:400"' : '';
+    boxInner = '<div class="cust-peca-texto"' + mutedStyle + '>' + _etiquetaTextoSeguro(texto) + '</div>';
+  }
+
+  const deLabel = d.de ? _etiquetaBolsaoLabel(d.de) : '—';
+  const paraLabel = d.para ? _etiquetaBolsaoLabel(d.para) : '—';
+  const rotaHtml = (d.de || d.para)
+    ? '<div class="cust-route">'
+      + '<div><small>SETOR / ORIGEM</small><strong>' + _etiquetaTextoSeguro(deLabel) + '</strong></div>'
+      + '<span>→</span>'
+      + '<div><small>SITUAÇÃO / DESTINO</small><strong>' + _etiquetaTextoSeguro(paraLabel) + '</strong></div>'
+      + '</div>'
+    : '';
+
+  const selbHtml = d.selb
+    ? '<div class="cust-selb">' + _etiquetaTextoSeguro(d.selb) + '</div>'
+    : '<div class="cust-selb cust-selb-avulsa">' + (compact ? 'SEM SELB' : 'ETIQUETA AVULSA') + '</div>';
+  const equipHtml = d.equipamento
+    ? '<div class="cust-equip">' + _etiquetaTextoSeguro(d.equipamento) + '</div>'
+    : (compact ? '<div class="cust-equip" style="color:#888">Equipamento / Modelo</div>' : '');
+
+  const barcodeHtml = compact
+    ? (d.selb ? '<div class="cust-pv-barcode">||||| ' + _etiquetaTextoSeguro(d.selb) + ' |||||</div>' : '')
+    : (d.selb ? _buildSelbBarcodeSvg(d.selb, 'peca-barcode-wrap') : '');
+
+  if (compact) {
+    return ''
+      + '<div style="background:#111;color:#fff;font-size:8.5px;font-weight:900;letter-spacing:.06em;padding:3px 5px;border-radius:3px;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + _etiquetaTextoSeguro(d.titulo) + '</div>'
+      + '<div style="font-family:var(--mono);font-size:' + (d.selb ? '15px' : '10px') + ';font-weight:900;line-height:1.1;color:' + (d.selb ? '#111' : '#888') + '">' + _etiquetaTextoSeguro(d.selb || 'SEM SELB') + '</div>'
+      + '<div style="font-size:9px;font-weight:700;line-height:1.2;color:' + (d.equipamento ? '#222' : '#888') + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + _etiquetaTextoSeguro(d.equipamento || 'Equipamento / Modelo') + '</div>'
+      + ((d.de || d.para) ? '<div style="display:grid;grid-template-columns:1fr 12px 1fr;gap:3px;align-items:center;border-block:1px solid #bbb;padding:3px 0;font-size:8px"><div><div style="font-size:6.5px;font-weight:800;color:#666">ORIGEM</div><div style="font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + _etiquetaTextoSeguro(deLabel) + '</div></div><div style="text-align:center;font-weight:900">→</div><div><div style="font-size:6.5px;font-weight:800;color:#666">DESTINO</div><div style="font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + _etiquetaTextoSeguro(paraLabel) + '</div></div></div>' : '')
+      + '<div style="border:1.5px solid #111;border-radius:4px;padding:4px 5px;flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:2px">'
+      + '<div style="font-size:6.5px;font-weight:900;color:#555;letter-spacing:.04em">AGUARDANDO / PEÇAS</div>'
+      + '<div style="font-size:' + (n > 3 ? '7.5px' : '8.5px') + ';font-weight:700;line-height:1.25;overflow:hidden;white-space:pre-line;word-break:break-word;color:' + (d.pecas ? '#111' : '#888') + '">' + _etiquetaTextoSeguro(n > 1 ? d.linhas.map((l, i) => (i + 1) + '. ' + l).join('\n') : (d.linhas[0] || 'Digite o que a máquina está aguardando...')) + '</div>'
+      + '</div>'
+      + barcodeHtml
+      + '<div style="font-size:7px;color:#444;border-top:1px solid #bbb;padding-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + _etiquetaTextoSeguro(d.user) + '</div>';
+  }
+
+  return '<section class="custom-peca-label" data-density="' + density + '">'
+    + '<div class="cust-title">' + _etiquetaTextoSeguro(d.titulo) + '</div>'
+    + selbHtml
+    + equipHtml
+    + rotaHtml
+    + '<div class="cust-box"><small>PEÇAS / O QUE ESTÁ AGUARDANDO</small>' + boxInner + '</div>'
+    + barcodeHtml
+    + '<footer>Gerado: ' + _etiquetaTextoSeguro(tsStr) + ' · ' + _etiquetaTextoSeguro(d.user) + '</footer>'
+    + '</section>';
+}
+
+function _htmlDocumentoImpressaoPersonalizada(itens){
+  const list = (Array.isArray(itens) ? itens : [itens]).filter(Boolean);
+  const css = `
+    @page { size: 10cm 15cm; margin: 0; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    html, body { margin: 0; padding: 0; background: #fff; }
+    .custom-peca-label {
+      width: 10cm; height: 14.8cm; max-height: 14.8cm; padding: 5mm;
+      display: flex; flex-direction: column; gap: 2.5mm; overflow: hidden;
+      font-family: Arial, sans-serif; color: #111; border: 1.5px solid #111;
+      page-break-after: always; break-after: page; page-break-inside: avoid; break-inside: avoid;
+    }
+    .custom-peca-label:last-child { page-break-after: auto; break-after: auto; }
+    .cust-title { background: #111; color: #fff; padding: 2mm 3mm; font-size: 11.5pt; font-weight: 900; letter-spacing: .7px; text-transform: uppercase; border-radius: 3px; flex-shrink: 0; }
+    .cust-selb { font: 900 26pt monospace; letter-spacing: 1px; line-height: 1.05; flex-shrink: 0; }
+    .cust-selb-avulsa { font: 800 13pt Arial, sans-serif; color: #444; letter-spacing: .8px; }
+    .cust-equip { font-size: 11.5pt; font-weight: 700; line-height: 1.22; flex-shrink: 0; }
+    .cust-route { display: grid; grid-template-columns: 1fr 20px 1fr; gap: 3mm; align-items: center; border-block: 1px solid #111; padding: 2.2mm 0; flex-shrink: 0; }
+    .cust-route div { display: flex; flex-direction: column; gap: 0.8mm; min-width: 0; }
+    .cust-route span { text-align: center; font-size: 18pt; font-weight: 900; }
+    .cust-route strong { font-size: 11pt; line-height: 1.15; word-break: break-word; }
+    .custom-peca-label small { font-size: 7.5pt; font-weight: 800; letter-spacing: .5px; display: block; color: #333; }
+    .cust-box { border: 1.5px solid #111; border-radius: 4px; padding: 2.5mm 3mm; display: flex; flex-direction: column; gap: 2mm; flex: 1; min-height: 0; overflow: hidden; }
+    .cust-peca-texto { font-size: 15pt; font-weight: 800; line-height: 1.3; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+    .cust-items-list { display: flex; flex-direction: column; gap: 1.5mm; overflow: hidden; }
+    .cust-item { font-size: 12pt; font-weight: 700; line-height: 1.24; border-bottom: 0.5px dashed #bbb; padding-bottom: 1mm; word-break: break-word; }
+    .cust-item:last-child { border-bottom: none; padding-bottom: 0; }
+    .custom-peca-label[data-density="medium"] .cust-item { font-size: 10pt; line-height: 1.18; padding-bottom: 0.7mm; }
+    .custom-peca-label[data-density="many"] .cust-item { font-size: 8.5pt; line-height: 1.12; padding-bottom: 0.5mm; }
+    .peca-barcode-wrap { display: flex; flex-direction: column; align-items: center; padding-top: 1mm; flex-shrink: 0; }
+    .peca-barcode-wrap svg { width: 56mm; height: 9mm; display: block; }
+    .custom-peca-label footer { font-size: 8pt; border-top: 1px solid #111; padding-top: 1.8mm; margin-top: auto; flex-shrink: 0; }
+  `;
+  const body = list.map(item => _htmlEtiquetaPersonalizadaConteudo(item, { compact: false })).join('');
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Etiqueta Personalizada</title><style>${css}</style></head><body>${body}</body></html>`;
+}
+
+function atualizarPreviewEtiquetaPersonalizada(){
+  const pv = document.getElementById('mov-custom-preview');
+  if (!pv) return;
+  pv.innerHTML = _htmlEtiquetaPersonalizadaConteudo(_movCustomColetarDados(), { compact: true });
+}
+
+function limparEtiquetaPersonalizada(){
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  setVal('mov-custom-titulo', 'AGUARDANDO PEÇAS');
+  setVal('mov-custom-selb', '');
+  const equipEl = document.getElementById('mov-custom-equip');
+  if (equipEl) {
+    equipEl.value = '';
+    delete equipEl.dataset.manual;
+    delete equipEl.dataset.autoValue;
+  }
+  setVal('mov-custom-de', '');
+  setVal('mov-custom-para', 'Aguardando Peças');
+  setVal('mov-custom-pecas', '');
+  const puxarBtn = document.getElementById('mov-custom-puxar-btn');
+  if (puxarBtn) puxarBtn.style.display = 'none';
+  atualizarPreviewEtiquetaPersonalizada();
+}
+
+async function _enviarEtiquetaPersonalizadaParaSpool(dados){
+  const d = _movCustomNormalizarItem(dados);
+  const tsStr = new Date(d.ts).toLocaleString('pt-BR');
+  const itens = d.linhas.length > 1 ? d.linhas : [d.pecas || 'Aguardando peças'];
+  const labels = itens.map(txt => ({
+    tipo: 'peca',
+    titulo: d.titulo || 'AGUARDANDO PECAS',
+    lblDe: 'Setor / Origem:',
+    lblPara: 'Situacao / Destino:',
+    lblMotivo: 'Aguardando / Pecas:',
+    selb: d.selb || '',
+    equipamento: d.equipamento || d.titulo || 'AGUARDANDO PECAS',
+    de: d.de ? _etiquetaBolsaoLabel(d.de) : '-',
+    para: d.para ? _etiquetaBolsaoLabel(d.para) : 'Aguardando Pecas',
+    motivo: txt,
+    ts: tsStr,
+    user: d.user || 'Operador',
+  }));
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+  try {
+    const res = await fetch(MOV_PRINT_AGENT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ selb: d.selb || 'PERS', labels, ts: Date.now() }),
+      signal: ctrl ? ctrl.signal : undefined,
+    });
+    if (timer) clearTimeout(timer);
+    if (!res.ok) throw new Error('agent status ' + res.status);
+    _movSpoolOnline = true;
+    _atualizarBadgeSpoolInvisivel();
+    return true;
+  } catch (e) {
+    if (timer) clearTimeout(timer);
+    _movSpoolOnline = false;
+    _atualizarBadgeSpoolInvisivel();
+    return false;
+  }
+}
+
+function _registrarEtiquetaPersonalizadaLog(dados){
+  const chk = document.getElementById('mov-custom-registrar');
+  if (chk && !chk.checked) return null;
+  if (typeof _fluxolabLogEntry !== 'function') return null;
+  const d = _movCustomNormalizarItem(dados);
+  const de = d.de ? _movResolveBolsaoKey(d.de) : '—';
+  const para = d.para ? _movResolveBolsaoKey(d.para) : 'Aguardando Peças';
+  const motivo = d.motivo || 'Aguardando peças';
+  return _fluxolabLogEntry(
+    d.selb || '—',
+    de,
+    para,
+    d.equipamento || d.titulo,
+    {
+      tipo: 'personalizada',
+      automatico: false,
+      motivo,
+      solicitacaoPecas: motivo,
+      resultado: 'aguardando',
+      obs: d.titulo,
+      titulo: d.titulo,
+    }
+  );
+}
+
+function _imprimirHtmlEtiquetaPersonalizada(item, opts){
+  return _imprimirDocHtmlIframeOculto(_htmlDocumentoImpressaoPersonalizada([item]), opts);
+}
+
+async function imprimirEtiquetaPersonalizada(forcarNavegador){
+  if (_movCustomPrinting) return;
+  const dados = _movCustomColetarDados();
+  if (!dados.pecas && !dados.selb && !dados.equipamento) {
+    _mostrarToastMovPrint('⚠️ Digite o que a máquina está aguardando (ou informe o SELB)');
+    document.getElementById('mov-custom-pecas')?.focus();
+    return;
+  }
+
+  _movCustomPrinting = true;
+  try {
+    const entry = _registrarEtiquetaPersonalizadaLog(dados);
+    const marcarImpressa = () => {
+      if (entry) {
+        try { _marcarEtiquetaMovImpressa(_etiquetaMovKey(entry)); renderEtiquetasMovimentacao(); } catch (e) {}
+      }
+    };
+
+    if (!forcarNavegador) {
+      const online = await _pingSpoolInvisivel();
+      if (online) {
+        const ok = await _enviarEtiquetaPersonalizadaParaSpool(dados);
+        if (ok) {
+          marcarImpressa();
+          _mostrarToastMovPrint('🏷️ Etiqueta personalizada enviada ao spool: ' + (dados.selb || dados.titulo));
+          return;
+        }
+      }
+      _mostrarToastMovPrint('⚠️ Spool offline — abrindo impressão 10×15 no navegador...');
+    }
+
+    _imprimirHtmlEtiquetaPersonalizada(dados, {
+      onAfterPrint: () => {
+        marcarImpressa();
+        _mostrarToastMovPrint('🏷️ Etiqueta personalizada pronta/impressa' + (dados.selb ? ': ' + dados.selb : ''));
+      }
+    });
+  } finally {
+    _movCustomPrinting = false;
+  }
 }
 
 
