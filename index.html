@@ -76,8 +76,8 @@
 }
 </style>
 
-<script src="pendencias-viewer.js?v=3"></script>
-<script src="pendencias-viewer-complexas.js?v=3"></script>
+<script src="pendencias-viewer.js?v=4"></script>
+<script src="pendencias-viewer-complexas.js?v=4"></script>
 
 <style>/* ro-visu-fluxolab */
 /* Deixa visualmente claro que o usuário está em modo somente visualização */
@@ -3674,9 +3674,9 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
         </div>
 
         <!-- CARD 2: Totais por Modelo -->
-        <div style="background:var(--bg3);border:1px solid var(--border2);border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:12px">
+        <div style="background:var(--bg3);border:1px solid var(--border2);border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:12px;min-width:0">
           <h3 style="font-size:13px;font-weight:700;color:var(--text);margin:0">2) Totais por Modelo</h3>
-          <div id="qual-totais-por-modelo" style="flex:1">
+          <div id="qual-totais-por-modelo" style="flex:1;min-width:0;overflow-x:auto">
             <p style="color:var(--muted);font-size:12px">Cole os SELBs acima para ver os totais por modelo.</p>
           </div>
         </div>
@@ -5226,9 +5226,9 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="supabase-compat-shim.js?v=5"></script>
-<script src="app.js?v=110"></script>
-<script src="planejamento.js?v=16"></script>
-<script src="pendencias.js?v=16"></script>
+<script src="app.js?v=112"></script>
+<script src="planejamento.js?v=17"></script>
+<script src="pendencias.js?v=18"></script>
 
 
 <!-- ═══ ALERTA FIXO: SELB EM ANDAMENTO (Complexa / Montagem / Limpeza) ═══ -->

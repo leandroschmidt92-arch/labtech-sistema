@@ -30,7 +30,244 @@ var _pendViewStateSyncRegistered = typeof _pendViewStateSyncRegistered !== 'unde
 
 // Mínimo de linhas: a tabela agora cresce e ENCOLHE conforme os registros.
 const PEND_ROW_MIN = { mistas: 1, complexas: 1 };
-const PEND_FIELDS = ['modelo', 'qtd_wms', 'sugestao', 'obs', 'pecas'];
+const PEND_FIELDS = ['modelo', 'chk_manual', 'qtd_wms', 'sugestao', 'obs', 'pecas'];
+
+function pendEmptyRow() {
+  return { modelo: '', chk_manual: '', chk_auto_rem: false, qtd_wms: '', sugestao: '', obs: '', pecas: '' };
+}
+
+function pendRowHasData(row) {
+  return !!(row && (
+    String(row.modelo || '').trim() !== '' ||
+    String(row.chk_manual != null ? row.chk_manual : '').trim() !== '' ||
+    String(row.qtd_wms || '').trim() !== '' ||
+    String(row.sugestao || '').trim() !== '' ||
+    String(row.obs || '').trim() !== '' ||
+    String(row.pecas || '').trim() !== ''
+  ));
+}
+
+function pendRowHasOtherFields(row) {
+  return !!(row && (
+    String(row.qtd_wms || '').trim() !== '' ||
+    String(row.sugestao || '').trim() !== '' ||
+    String(row.obs || '').trim() !== '' ||
+    String(row.pecas || '').trim() !== ''
+  ));
+}
+
+// Quantidade efetiva de checklists da linha (usa chk_manual quando definido, senão o total do modelo)
+function pendGetRowChkCount(row, statsChk) {
+  if (!row || !String(row.modelo || '').trim()) return 0;
+  const manual = String(row.chk_manual != null ? row.chk_manual : '').trim();
+  if (manual !== '') {
+    const n = parseInt(manual, 10);
+    if (!isNaN(n) && n >= 0) return n;
+  }
+  const st = statsChk || fluxolabPlanGetChecklistStats(row.modelo);
+  return st.count || 0;
+}
+
+// Retorna a quantia máxima permitida na linha (nunca ultrapassa o total de checklists do modelo)
+function pendGetMaxAllowedForRow(tableName, rowIdx, statsChk) {
+  const list = _fluxolabPendenciasState[tableName];
+  if (!Array.isArray(list) || !list[rowIdx]) return 0;
+  const row = list[rowIdx];
+  const mVal = String(row.modelo || '').trim();
+  if (!mVal) return 0;
+  const st = statsChk || fluxolabPlanGetChecklistStats(mVal);
+  const totalModel = st.count || 0;
+  const normTarget = pendNormModelo(mVal);
+
+  let otherManualSum = 0;
+  list.forEach((r, i) => {
+    if (i === rowIdx || !r || r.chk_auto_rem) return;
+    if (String(r.chk_manual != null ? r.chk_manual : '').trim() === '') return;
+    const rm = String(r.modelo || '').trim();
+    if (!rm) return;
+    if (pendNormModelo(rm) === normTarget) {
+      otherManualSum += pendGetRowChkCount(r, st);
+    }
+  });
+
+  return Math.max(0, totalModel - otherManualSum);
+}
+
+let _pendCapToastAt = 0;
+function _pendNotifyChkCap(maxAllowed, totalModel) {
+  const now = Date.now();
+  if (now - _pendCapToastAt < 1400) return;
+  _pendCapToastAt = now;
+  const msg = totalModel <= 0
+    ? 'Este modelo não possui checklists disponíveis (total: 0).'
+    : `A divisão não pode ultrapassar o total do modelo (máximo disponível: ${maxAllowed} de ${totalModel}).`;
+  if (typeof toast === 'function') toast(msg);
+  else if (typeof showToast === 'function') showToast(msg, 'warn');
+}
+
+// Garante que nenhuma combinação de linhas (ou redução posterior de checklists) ultrapasse o total do modelo
+function pendReconcileChkSplits(tableName, saveIfChanged) {
+  const list = _fluxolabPendenciasState[tableName];
+  if (!Array.isArray(list) || !list.length) return false;
+  let changed = false;
+  const byModel = new Map();
+
+  list.forEach((r, i) => {
+    if (!r || !String(r.modelo || '').trim()) return;
+    const norm = pendNormModelo(r.modelo);
+    if (!byModel.has(norm)) byModel.set(norm, []);
+    byModel.get(norm).push(i);
+  });
+
+  const indicesToRemove = [];
+
+  byModel.forEach((indices) => {
+    const firstRow = list[indices[0]];
+    const st = fluxolabPlanGetChecklistStats(firstRow.modelo);
+    const totalModel = st.count || 0;
+
+    const manualIdx = [];
+    const autoIdx = [];
+    const unsplitIdx = [];
+    indices.forEach(i => {
+      const r = list[i];
+      const hasMan = String(r.chk_manual != null ? r.chk_manual : '').trim() !== '';
+      if (r.chk_auto_rem) autoIdx.push(i);
+      else if (hasMan) manualIdx.push(i);
+      else unsplitIdx.push(i);
+    });
+
+    if (manualIdx.length === 0 && autoIdx.length === 0 && unsplitIdx.length <= 1) return;
+
+    let remaining = totalModel;
+
+    // Se existem linhas manuais (ou auto_rem), linhas não-divididas excedentes não podem somar além do total
+    if (manualIdx.length > 0 || autoIdx.length > 0) {
+      manualIdx.forEach(i => {
+        const r = list[i];
+        const cur = Math.max(0, parseInt(r.chk_manual, 10) || 0);
+        const capped = Math.min(cur, remaining);
+        remaining = Math.max(0, remaining - capped);
+        if (String(capped) !== String(r.chk_manual)) {
+          r.chk_manual = String(capped);
+          changed = true;
+        }
+      });
+      unsplitIdx.forEach(i => {
+        const r = list[i];
+        const capped = remaining;
+        remaining = 0;
+        r.chk_manual = String(capped);
+        changed = true;
+      });
+      autoIdx.forEach((i, k) => {
+        const r = list[i];
+        if (k === 0) {
+          const capped = Math.max(0, remaining);
+          remaining = 0;
+          if (capped === 0 && !pendRowHasOtherFields(r)) {
+            indicesToRemove.push(i);
+            changed = true;
+          } else if (String(capped) !== String(r.chk_manual)) {
+            r.chk_manual = String(capped);
+            changed = true;
+          }
+        } else {
+          if (!pendRowHasOtherFields(r)) {
+            indicesToRemove.push(i);
+            changed = true;
+          } else if (String(r.chk_manual) !== '0') {
+            r.chk_manual = '0';
+            changed = true;
+          }
+        }
+      });
+    } else if (unsplitIdx.length > 1) {
+      // Múltiplas linhas sem chk_manual do mesmo modelo: apenas a 1ª mantém o total
+      for (let k = 1; k < unsplitIdx.length; k++) {
+        list[unsplitIdx[k]].chk_manual = '0';
+        changed = true;
+      }
+    }
+  });
+
+  if (indicesToRemove.length > 0) {
+    indicesToRemove.sort((a, b) => b - a).forEach(idx => list.splice(idx, 1));
+    pendTrimRows(tableName);
+    while (list.length < (PEND_ROW_MIN[tableName] || 1)) list.push(pendEmptyRow());
+    const last = list[list.length - 1];
+    if (last && pendRowHasData(last)) list.push(pendEmptyRow());
+  }
+
+  if (changed && saveIfChanged && _pendCanWrite()) {
+    _pendMarkLocalDirty();
+    fluxolabSavePendenciasDebounced();
+  }
+  return changed;
+}
+
+// Mantida por compatibilidade — divisão nunca ultrapassa o total
+function pendGetChkExcess() {
+  return 0;
+}
+
+// Atualiza visualmente o aviso de excedente (sempre oculto pois a divisão é travada no total)
+function pendSyncChkExcessForModel(tableName, modeloName) {
+  const list = _fluxolabPendenciasState[tableName];
+  const mVal = String(modeloName || '').trim();
+  if (!Array.isArray(list) || !mVal) return;
+  const normTarget = pendNormModelo(mVal);
+  const statsChk = fluxolabPlanGetChecklistStats(mVal);
+
+  list.forEach((r, i) => {
+    if (!r || !String(r.modelo || '').trim()) return;
+    if (pendNormModelo(r.modelo) !== normTarget) return;
+
+    const inpChk = document.getElementById(`pnd-${tableName}-r${i}-chk_manual`);
+    const excEl = document.getElementById(`pnd-${tableName}-r${i}-chk-exc`);
+    if (inpChk) {
+      const eff = pendGetRowChkCount(r, statsChk);
+      inpChk.classList.remove('plan-chk-exceeded');
+      inpChk.style.color = eff > 0 ? '#4ade80' : '#f87171';
+    }
+    if (excEl) {
+      excEl.innerText = '';
+      excEl.style.display = 'none';
+    }
+  });
+}
+
+// Sincroniza o input da coluna Checklists (valor, cor, readonly e tooltip)
+function pendSyncChkInputElem(inpChk, rowObj, statsChk, excedente) {
+  if (!inpChk) return;
+  const mVal = rowObj && rowObj.modelo ? String(rowObj.modelo).trim() : '';
+  const st = statsChk || (mVal ? fluxolabPlanGetChecklistStats(mVal) : { count: 0 });
+  const hasMan = rowObj && String(rowObj.chk_manual != null ? rowObj.chk_manual : '').trim() !== '';
+  inpChk.value = mVal ? (hasMan ? rowObj.chk_manual : (st.count || '-')) : '';
+  const eff = pendGetRowChkCount(rowObj, st);
+  const exc = Number(excedente || 0);
+  inpChk.classList.toggle('plan-chk-exceeded', exc > 0);
+  inpChk.style.color = !mVal ? 'var(--muted)' : (exc > 0 ? '#f87171' : (eff > 0 ? '#4ade80' : '#f87171'));
+  inpChk.readOnly = !mVal;
+  inpChk.style.cursor = !mVal ? 'default' : 'text';
+  inpChk.title = mVal ? `Clique para definir/dividir a quantidade de checklists manualmente (total do modelo: ${st.count || 0})` : '';
+}
+
+function pendScheduleRerender(retriesLeft) {
+  if (retriesLeft === undefined) retriesLeft = 20;
+  const active = document.activeElement;
+  const stillEditing = active && active.id && active.id.indexOf('pnd-') === 0;
+  if (stillEditing && retriesLeft > 0) {
+    setTimeout(() => pendScheduleRerender(retriesLeft - 1), 250);
+    return;
+  }
+  const activeId = active ? active.id : null;
+  fluxolabRenderPendencias();
+  if (activeId) {
+    const el = document.getElementById(activeId);
+    if (el) el.focus();
+  }
+}
 
 // ─── Definição das colunas (largura, largura mínima e possibilidade de ocultar) ───
 const PEND_COL_DEFS = [
@@ -38,7 +275,7 @@ const PEND_COL_DEFS = [
   { k: 'ord',      label: 'Ord',        rz: 'ord',    w: '50px',  min: '40px' },
   { k: 'lote',     label: 'Lote',       rz: 'lote',   w: '50px',  min: '40px' },
   { k: 'modelo',   label: 'Modelo',     rz: 'mod',    w: '340px', min: '120px' },
-  { k: 'chk',      label: 'Checklists', rz: 'chk-v2', w: '60px',  min: '50px' },
+  { k: 'chk',      label: 'Checklists', rz: 'chk-v2', w: '72px',  min: '50px' },
   { k: 'media',    label: '⏱ Dias Úteis Andamento', rz: 'media',  w: '110px', min: '80px' },
   { k: 'diasab',   label: 'Dias em Aberto', rz: 'diasab', w: '96px', min: '70px' },
   { k: 'qtd_wms',  label: 'Qtd WMS',    rz: 'qtd',    w: '72px',  min: '50px' },
@@ -147,9 +384,31 @@ function pendCountModeloInTable(tableName, modelo, excludeIndex) {
 function pendValidateModeloQuota(tableName, modelo, excludeIndex) {
   const trimmed = String(modelo || '').trim();
   if (!trimmed) return null;
-  const existing = pendCountModeloInTable(tableName, trimmed, excludeIndex);
+  const norm = pendNormModelo(trimmed);
+  const list = _fluxolabPendenciasState[tableName] || [];
+  let existing = 0;
+  let allocated = 0;
+  let hasUnsplit = false;
+  const statsChk = (typeof fluxolabPlanGetChecklistStats === 'function')
+    ? fluxolabPlanGetChecklistStats(trimmed)
+    : { count: 0 };
+  const totalCount = statsChk.count || 0;
+
+  list.forEach((r, i) => {
+    if (i === excludeIndex || !r || !r.modelo) return;
+    if (pendNormModelo(r.modelo) === norm) {
+      existing++;
+      const hasMan = String(r.chk_manual != null ? r.chk_manual : '').trim() !== '';
+      if (!hasMan) hasUnsplit = true;
+      allocated += pendGetRowChkCount(r, statsChk);
+    }
+  });
+
   if (existing >= 1) {
-    return `Este modelo já está na lista.\n\nNa lista detalhada, cada checklist é exibido automaticamente — não duplique a linha do modelo.`;
+    if (!hasUnsplit && totalCount > 0 && allocated < totalCount) {
+      return null;
+    }
+    return `Este modelo já está na lista.\n\nPara dividir a quantidade de checklists, altere o número diretamente na coluna Checklists (ou use "Ver lista detalhada").`;
   }
   return null;
 }
@@ -307,7 +566,9 @@ function pendApplyStateSort(tableName, metricCompare) {
     // não fazer nada sempre que os modelos tinham Pedidos diferentes.
     const cmp = metricCompare(a, b);
     if (cmp !== 0) return cmp;
-    return pendComparePedido(a.pedido, b.pedido);
+    const pedCmp = pendComparePedido(a.pedido, b.pedido);
+    if (pedCmp !== 0) return pedCmp;
+    return a.idx - b.idx;
   });
   _fluxolabPendenciasState[tableName] = filled.map(x => x.row).concat(empty);
 }
@@ -478,14 +739,23 @@ function pendBuildDisplayRows(tableName, rows) {
 }
 
 function pendTotalChkUnico(rows) {
-  const seen = new Set();
-  let total = 0;
-  rows.forEach(row => {
-    if (!row.modelo) return;
+  const byModel = new Map();
+  (rows || []).forEach(row => {
+    if (!row || !row.modelo) return;
     const norm = pendNormModelo(row.modelo);
-    if (seen.has(norm)) return;
-    seen.add(norm);
-    total += (fluxolabPlanGetChecklistStats(row.modelo).count || 0);
+    const hasManual = String(row.chk_manual != null ? row.chk_manual : '').trim() !== '';
+    let entry = byModel.get(norm);
+    if (!entry) {
+      entry = { max: fluxolabPlanGetChecklistStats(row.modelo).count || 0, manualSum: 0, hasAuto: false };
+      byModel.set(norm, entry);
+    }
+    if (hasManual) entry.manualSum += pendGetRowChkCount(row);
+    else entry.hasAuto = true;
+  });
+  let total = 0;
+  byModel.forEach(e => {
+    const raw = e.manualSum + (e.hasAuto ? e.max : 0);
+    total += Math.min(e.max, raw);
   });
   return total;
 }
@@ -510,12 +780,12 @@ function pendRemoveRow(tableName, idx) {
   if (!confirm(msg)) return;
   list.splice(idx, 1);
   while (list.length < (PEND_ROW_MIN[tableName] || 1)) {
-    list.push({ modelo: '', qtd_wms: '', sugestao: '', obs: '', pecas: '' });
+    list.push(pendEmptyRow());
   }
   pendTrimRows(tableName);
   const last = list[list.length - 1];
-  if (last && PEND_FIELDS.some(f => String(last[f] || '').trim())) {
-    list.push({ modelo: '', qtd_wms: '', sugestao: '', obs: '', pecas: '' });
+  if (last && pendRowHasData(last)) {
+    list.push(pendEmptyRow());
   }
   _pendMarkLocalDirty();
   fluxolabSavePendenciasNow(true);
@@ -525,7 +795,7 @@ window.pendRemoveRow = pendRemoveRow;
 function pendTrimRows(tableName, keepIndex) {
   const list = _fluxolabPendenciasState[tableName];
   if (!Array.isArray(list)) return false;
-  const isEmpty = r => PEND_FIELDS.every(f => !String((r && r[f]) || '').trim());
+  const isEmpty = r => !pendRowHasData(r);
   let last = -1;
   list.forEach((r, i) => { if (!isEmpty(r)) last = i; });
   let target = Math.max(last + 2, PEND_ROW_MIN[tableName] || 1);
@@ -809,7 +1079,7 @@ async function fluxolabLoadPendencias() {
     if (!Array.isArray(_fluxolabPendenciasState[t])) _fluxolabPendenciasState[t] = [];
     pendTrimRows(t);
     while (_fluxolabPendenciasState[t].length < (PEND_ROW_MIN[t] || 1)) {
-      _fluxolabPendenciasState[t].push({ modelo: '', qtd_wms: '', sugestao: '', obs: '', pecas: '' });
+      _fluxolabPendenciasState[t].push(pendEmptyRow());
     }
   });
 
@@ -950,24 +1220,35 @@ function fluxolabApplyRemoteSyncPend(remoteData) {
 
   Object.keys(PEND_ROW_MIN).forEach(t => {
     if (!cleanRemote[t]) return;
+    const prevLen = _fluxolabPendenciasState[t].length;
 
     for (let i = 0; i < cleanRemote[t].length; i++) {
-      if (!_fluxolabPendenciasState[t][i]) _fluxolabPendenciasState[t][i] = { modelo: '', qtd_wms: '', sugestao: '', obs: '', pecas: '' };
+      if (!_fluxolabPendenciasState[t][i]) _fluxolabPendenciasState[t][i] = pendEmptyRow();
 
       const remoteRow = cleanRemote[t][i];
       const localRow = _fluxolabPendenciasState[t][i];
+      const prevAutoRem = !!localRow.chk_auto_rem;
+      localRow.chk_auto_rem = !!remoteRow.chk_auto_rem;
+      if (prevAutoRem !== localRow.chk_auto_rem) needRender = true;
 
       PEND_FIELDS.forEach(f => {
         const val = remoteRow[f] || '';
+        const prevVal = localRow[f] || '';
         localRow[f] = val;
 
         const inpId = `pnd-${t}-r${i}-${f}`;
         const inpElem = document.getElementById(inpId);
         if (inpElem && document.activeElement !== inpElem) {
-          inpElem.value = val;
+          if (f === 'chk_manual') {
+            pendSyncChkInputElem(inpElem, localRow);
+          } else {
+            inpElem.value = val;
+          }
           if (f === 'modelo') {
             needRender = true;
           }
+        } else if (!inpElem && f === 'modelo' && prevVal !== val) {
+          needRender = true;
         }
       });
 
@@ -981,8 +1262,12 @@ function fluxolabApplyRemoteSyncPend(remoteData) {
         }
       } catch (e) {}
     }
+    for (let i = 0; i < cleanRemote[t].length; i++) {
+      const lr = _fluxolabPendenciasState[t][i];
+      if (lr && lr.modelo) pendSyncChkExcessForModel(t, lr.modelo);
+    }
     pendUpdateHeaderTotals(t);
-    if (cleanRemote[t].length !== _fluxolabPendenciasState[t].length) {
+    if (cleanRemote[t].length !== prevLen || cleanRemote[t].length !== _fluxolabPendenciasState[t].length) {
       _fluxolabPendenciasState[t].length = cleanRemote[t].length;
       needRender = true;
     }
@@ -990,6 +1275,7 @@ function fluxolabApplyRemoteSyncPend(remoteData) {
   if (needRender) {
     const activeId = document.activeElement ? document.activeElement.id : null;
     if (!activeId || activeId.indexOf('pnd-') !== 0) fluxolabRenderPendencias();
+    else pendScheduleRerender();
   }
   _pvRefreshOperatorModals();
   if (typeof updateActiveUsersInTables === 'function') updateActiveUsersInTables();
@@ -999,9 +1285,13 @@ function fluxolabApplyRemoteSyncPend(remoteData) {
 // Recalcula e atualiza os totais de DOCA/LAB/Checklists exibidos no cabeçalho da tabela
 function pendUpdateHeaderTotals(tableName) {
   const rows = _fluxolabPendenciasState[tableName] || [];
+  const seenBol = new Set();
   let totalDoca = 0, totalLab = 0;
   rows.forEach(row => {
-    if (!row.modelo) return;
+    if (!row || !row.modelo) return;
+    const norm = pendNormModelo(row.modelo);
+    if (seenBol.has(norm)) return;
+    seenBol.add(norm);
     const statsBol = fluxolabPlanGetBolsaoStats(row.modelo);
     totalDoca += statsBol.doca || 0;
     totalLab += statsBol.lab || 0;
@@ -1038,13 +1328,34 @@ function fluxolabUpdateRowElemPend(elem, tableName, field) {
   }
 
   _fluxolabPendenciasState[tableName][index][field] = value;
+  if (field === 'modelo' && oldValue !== value) {
+    const row = _fluxolabPendenciasState[tableName][index];
+    row.chk_manual = '';
+    row.chk_auto_rem = false;
+    const trimmed = String(value || '').trim();
+    if (trimmed) {
+      const norm = pendNormModelo(trimmed);
+      const statsChk = (typeof fluxolabPlanGetChecklistStats === 'function')
+        ? fluxolabPlanGetChecklistStats(trimmed)
+        : { count: 0 };
+      const totalCount = statsChk.count || 0;
+      let allocated = 0;
+      let otherCount = 0;
+      (_fluxolabPendenciasState[tableName] || []).forEach((r, i) => {
+        if (i === index || !r || !r.modelo) return;
+        if (pendNormModelo(r.modelo) === norm) {
+          otherCount++;
+          allocated += pendGetRowChkCount(r, statsChk);
+        }
+      });
+      if (otherCount > 0 && totalCount > 0 && allocated < totalCount) {
+        row.chk_manual = String(totalCount - allocated);
+      }
+    }
+  }
 
   const isLastRow = index === _fluxolabPendenciasState[tableName].length - 1;
-  const rowHasData = _fluxolabPendenciasState[tableName][index].modelo.trim() !== '' ||
-                     _fluxolabPendenciasState[tableName][index].qtd_wms.trim() !== '' ||
-                     _fluxolabPendenciasState[tableName][index].sugestao.trim() !== '' ||
-                     _fluxolabPendenciasState[tableName][index].obs.trim() !== '' ||
-                     _fluxolabPendenciasState[tableName][index].pecas.trim() !== '';
+  const rowHasData = pendRowHasData(_fluxolabPendenciasState[tableName][index]);
 
   // FIX (bug "campo de texto apaga enquanto digita no FluxoLAB > Pendências"):
   // Antes, ao completar a última linha (ou esvaziar uma), a tabela inteira era
@@ -1077,7 +1388,7 @@ function fluxolabUpdateRowElemPend(elem, tableName, field) {
   };
 
   if (isLastRow && rowHasData) {
-    _fluxolabPendenciasState[tableName].push({ modelo: '', qtd_wms: '', sugestao: '', obs: '', pecas: '' });
+    _fluxolabPendenciasState[tableName].push(pendEmptyRow());
     _pendMarkLocalDirty();
     fluxolabSavePendenciasNow(true);
     reRender();
@@ -1092,11 +1403,11 @@ function fluxolabUpdateRowElemPend(elem, tableName, field) {
     }
     pendTrimRows(tableName);
     while (list.length < (PEND_ROW_MIN[tableName] || 1)) {
-      list.push({ modelo: '', qtd_wms: '', sugestao: '', obs: '', pecas: '' });
+      list.push(pendEmptyRow());
     }
     const last = list[list.length - 1];
-    if (last && PEND_FIELDS.some(f => String(last[f] || '').trim())) {
-      list.push({ modelo: '', qtd_wms: '', sugestao: '', obs: '', pecas: '' });
+    if (last && pendRowHasData(last)) {
+      list.push(pendEmptyRow());
     }
     _pendMarkLocalDirty();
     fluxolabSavePendenciasNow(true);
@@ -1124,26 +1435,362 @@ function fluxolabUpdateRowElemPend(elem, tableName, field) {
   fluxolabSavePendenciasDebounced();
 }
 
+let _pendChkCommitTimers = {};
+
+// Edição manual da coluna Checklists (durante digitação — travada para nunca ultrapassar o total do modelo)
+function pendUpdateRowChkInput(elem, tableName) {
+  const tr = elem.closest('tr');
+  if (!tr || tr.dataset.pndVirtual === '1') return;
+  const index = parseInt(tr.dataset.pndIdx, 10);
+  if (isNaN(index) || !_fluxolabPendenciasState[tableName] || !_fluxolabPendenciasState[tableName][index]) return;
+
+  const row = _fluxolabPendenciasState[tableName][index];
+  const statsChk = row.modelo ? fluxolabPlanGetChecklistStats(row.modelo) : { count: 0 };
+  const totalModel = statsChk.count || 0;
+  const maxAllowed = pendGetMaxAllowedForRow(tableName, index, statsChk);
+
+  let cleaned = String(elem.value || '').replace(/[^\d]/g, '');
+  if (cleaned !== '') {
+    const n = parseInt(cleaned, 10);
+    if (!isNaN(n) && n > maxAllowed) {
+      cleaned = maxAllowed > 0 ? String(maxAllowed) : '';
+      _pendNotifyChkCap(maxAllowed, totalModel);
+    }
+  }
+  if (elem.value !== cleaned) elem.value = cleaned;
+  row.chk_manual = cleaned;
+  row.chk_auto_rem = false;
+
+  const eff = pendGetRowChkCount(row, statsChk);
+  elem.classList.remove('plan-chk-exceeded');
+  elem.style.color = !row.modelo ? 'var(--muted)' : (eff > 0 ? '#4ade80' : '#f87171');
+
+  pendSyncChkExcessForModel(tableName, row.modelo);
+  pendUpdateHeaderTotals(tableName);
+  _pendMarkLocalDirty();
+  fluxolabSavePendenciasDebounced();
+
+  const timerKey = `${tableName}:${index}`;
+  clearTimeout(_pendChkCommitTimers[timerKey]);
+  if (cleaned !== '') {
+    _pendChkCommitTimers[timerKey] = setTimeout(() => {
+      pendCommitRowChkByIndex(tableName, index, true);
+    }, 500);
+  }
+}
+window.pendUpdateRowChkInput = pendUpdateRowChkInput;
+
+// Confirmação da quantia manual de Checklists (ao sair do campo ou pressionar Enter)
+function pendCommitRowChk(elem, tableName) {
+  const tr = elem.closest('tr');
+  if (!tr || tr.dataset.pndVirtual === '1') return;
+  const index = parseInt(tr.dataset.pndIdx, 10);
+  if (isNaN(index)) return;
+  clearTimeout(_pendChkCommitTimers[`${tableName}:${index}`]);
+  pendCommitRowChkByIndex(tableName, index, false);
+}
+window.pendCommitRowChk = pendCommitRowChk;
+
+// Calcula o restante que faltou para completar o total do modelo e insere/atualiza
+// automaticamente na última linha da tabela (sem nunca ultrapassar o total do modelo).
+function pendCommitRowChkByIndex(tableName, index, fromDebounce) {
+  const list = _fluxolabPendenciasState[tableName];
+  if (!Array.isArray(list) || !list[index]) return;
+
+  const row = list[index];
+  const elem = document.getElementById(`pnd-${tableName}-r${index}-chk_manual`);
+  const modeloTxt = String(row.modelo || '').trim();
+  if (!modeloTxt) {
+    row.chk_manual = '';
+    row.chk_auto_rem = false;
+    if (elem) elem.value = '';
+    return;
+  }
+
+  const statsChk = fluxolabPlanGetChecklistStats(modeloTxt);
+  const totalModel = statsChk.count || 0;
+  let raw = String(row.chk_manual != null ? row.chk_manual : '').trim();
+
+  if (fromDebounce && raw === '') return;
+
+  const normTarget = pendNormModelo(modeloTxt);
+  const sameIndices = [];
+  list.forEach((r, i) => {
+    if (!r || !String(r.modelo || '').trim()) return;
+    if (pendNormModelo(r.modelo) === normTarget) sameIndices.push(i);
+  });
+
+  // Linha de restante criada automaticamente para este modelo (se já existir e não for a linha atual)
+  let autoRemIdx = -1;
+  for (let k = sameIndices.length - 1; k >= 0; k--) {
+    const i = sameIndices[k];
+    if (i !== index && list[i] && list[i].chk_auto_rem) {
+      autoRemIdx = i;
+      break;
+    }
+  }
+
+  // Soma apenas as outras linhas do modelo que tiveram definição manual
+  const otherManual = sameIndices.filter(i => {
+    if (i === index) return false;
+    const r = list[i];
+    return r && !r.chk_auto_rem && String(r.chk_manual != null ? r.chk_manual : '').trim() !== '';
+  });
+  const otherManualSum = otherManual.reduce((s, i) => s + pendGetRowChkCount(list[i], statsChk), 0);
+  const maxAllowed = Math.max(0, totalModel - otherManualSum);
+
+  let val = raw !== '' ? parseInt(raw, 10) : NaN;
+  if (!isNaN(val) && val > maxAllowed) {
+    val = maxAllowed;
+    row.chk_manual = maxAllowed > 0 ? String(maxAllowed) : '';
+    raw = row.chk_manual;
+    if (elem) elem.value = row.chk_manual;
+    _pendNotifyChkCap(maxAllowed, totalModel);
+  }
+
+  const ensureTrailingEmpty = () => {
+    pendTrimRows(tableName);
+    while (list.length < (PEND_ROW_MIN[tableName] || 1)) {
+      list.push(pendEmptyRow());
+    }
+    const last = list[list.length - 1];
+    if (last && pendRowHasData(last)) {
+      list.push(pendEmptyRow());
+    }
+  };
+
+  const rerenderPreservingFocus = (removedIdx) => {
+    const run = () => {
+      const activeEl = document.activeElement;
+      let activeId = activeEl && activeEl.id ? activeEl.id : null;
+      if (typeof removedIdx === 'number' && removedIdx >= 0 && activeId) {
+        const prefix = `pnd-${tableName}-r`;
+        if (activeId.indexOf(prefix) === 0) {
+          const rest = activeId.slice(prefix.length);
+          const m = rest.match(/^(\d+)(-.+)$/);
+          if (m) {
+            const curIdx = parseInt(m[1], 10);
+            if (curIdx > removedIdx) activeId = `${prefix}${curIdx - 1}${m[2]}`;
+          }
+        }
+      }
+      const selStart = activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+      const selEnd = activeEl && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
+      fluxolabRenderPendencias();
+      if (activeId) {
+        const restored = document.getElementById(activeId);
+        if (restored) {
+          window._pendRestoringChkFocus = true;
+          try { restored.focus(); } finally { window._pendRestoringChkFocus = false; }
+          if (selStart !== null && typeof restored.setSelectionRange === 'function') {
+            try { restored.setSelectionRange(selStart, selEnd); } catch (e) {}
+          }
+        }
+      }
+    };
+    if (fromDebounce) run();
+    else setTimeout(run, 10);
+  };
+
+  // Se o campo foi esvaziado ou zerado, restaura o valor automático (quando única linha) ou redistribui sem ultrapassar
+  if (isNaN(val) || val <= 0) {
+    if (otherManual.length === 0) {
+      row.chk_manual = '';
+      row.chk_auto_rem = false;
+      if (elem) pendSyncChkInputElem(elem, row, statsChk);
+      if (autoRemIdx >= 0) {
+        if (!pendRowHasOtherFields(list[autoRemIdx])) {
+          list.splice(autoRemIdx, 1);
+          ensureTrailingEmpty();
+          _pendMarkLocalDirty();
+          fluxolabSavePendenciasNow(true);
+          rerenderPreservingFocus(autoRemIdx);
+          return;
+        } else {
+          list[autoRemIdx].chk_manual = '0';
+          const remEl = document.getElementById(`pnd-${tableName}-r${autoRemIdx}-chk_manual`);
+          if (remEl) pendSyncChkInputElem(remEl, list[autoRemIdx], statsChk);
+        }
+      }
+    } else {
+      const faltante = Math.max(0, totalModel - otherManualSum);
+      if (autoRemIdx >= 0) {
+        row.chk_manual = '0';
+        row.chk_auto_rem = false;
+        if (faltante > 0) {
+          list[autoRemIdx].chk_manual = String(faltante);
+          const remEl = document.getElementById(`pnd-${tableName}-r${autoRemIdx}-chk_manual`);
+          if (remEl) pendSyncChkInputElem(remEl, list[autoRemIdx], statsChk);
+        } else if (!pendRowHasOtherFields(list[autoRemIdx])) {
+          list.splice(autoRemIdx, 1);
+          ensureTrailingEmpty();
+          _pendMarkLocalDirty();
+          fluxolabSavePendenciasNow(true);
+          rerenderPreservingFocus(autoRemIdx);
+          return;
+        } else {
+          list[autoRemIdx].chk_manual = '0';
+          const remEl = document.getElementById(`pnd-${tableName}-r${autoRemIdx}-chk_manual`);
+          if (remEl) pendSyncChkInputElem(remEl, list[autoRemIdx], statsChk);
+        }
+        if (elem) pendSyncChkInputElem(elem, row, statsChk, 0);
+      } else if (faltante > 0) {
+        row.chk_manual = String(faltante);
+        row.chk_auto_rem = true;
+        if (elem) pendSyncChkInputElem(elem, row, statsChk, 0);
+      } else if (!pendRowHasOtherFields(row) && index !== sameIndices[0]) {
+        list.splice(index, 1);
+        ensureTrailingEmpty();
+        _pendMarkLocalDirty();
+        fluxolabSavePendenciasNow(true);
+        rerenderPreservingFocus(index);
+        return;
+      } else {
+        row.chk_manual = '0';
+        row.chk_auto_rem = false;
+        if (elem) pendSyncChkInputElem(elem, row, statsChk, 0);
+      }
+    }
+    pendSyncChkExcessForModel(tableName, modeloTxt);
+    pendUpdateHeaderTotals(tableName);
+    _pendMarkLocalDirty();
+    fluxolabSavePendenciasDebounced();
+    return;
+  }
+
+  row.chk_auto_rem = false;
+
+  // Se é a única definição manual e o valor digitado já é igual ao total do modelo, volta ao automático sem criar linha extra
+  if (otherManual.length === 0 && val === totalModel) {
+    row.chk_manual = '';
+    if (elem) pendSyncChkInputElem(elem, row, statsChk, 0);
+    if (autoRemIdx >= 0) {
+      if (!pendRowHasOtherFields(list[autoRemIdx])) {
+        list.splice(autoRemIdx, 1);
+        ensureTrailingEmpty();
+        _pendMarkLocalDirty();
+        fluxolabSavePendenciasNow(true);
+        rerenderPreservingFocus(autoRemIdx);
+        return;
+      } else {
+        list[autoRemIdx].chk_manual = '0';
+        const remEl = document.getElementById(`pnd-${tableName}-r${autoRemIdx}-chk_manual`);
+        if (remEl) pendSyncChkInputElem(remEl, list[autoRemIdx], statsChk, 0);
+      }
+    }
+    pendSyncChkExcessForModel(tableName, modeloTxt);
+    pendUpdateHeaderTotals(tableName);
+    _pendMarkLocalDirty();
+    fluxolabSavePendenciasDebounced();
+    return;
+  }
+
+  if (totalModel > 0) {
+    const sumManual = otherManualSum + val;
+    const faltante = Math.max(0, totalModel - sumManual);
+
+    if (faltante > 0) {
+      if (autoRemIdx >= 0) {
+        // Já existe uma linha automática de restante para este modelo: atualiza a quantia faltante nela
+        list[autoRemIdx].chk_manual = String(faltante);
+        const remEl = document.getElementById(`pnd-${tableName}-r${autoRemIdx}-chk_manual`);
+        if (remEl) pendSyncChkInputElem(remEl, list[autoRemIdx], statsChk, 0);
+        pendSyncChkExcessForModel(tableName, modeloTxt);
+        pendUpdateHeaderTotals(tableName);
+        _pendMarkLocalDirty();
+        fluxolabSavePendenciasNow(true);
+        return;
+      } else {
+        // Insere automaticamente na última linha preenchida da tabela com a quantia faltante
+        let lastFilledIdx = -1;
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (pendRowHasData(list[i])) { lastFilledIdx = i; break; }
+        }
+        const insertPos = lastFilledIdx + 1;
+        const remainderRow = {
+          modelo: row.modelo,
+          chk_manual: String(faltante),
+          chk_auto_rem: true,
+          qtd_wms: '',
+          sugestao: '',
+          obs: '',
+          pecas: ''
+        };
+        if (insertPos < list.length && !pendRowHasData(list[insertPos])) {
+          list[insertPos] = remainderRow;
+        } else {
+          list.splice(insertPos, 0, remainderRow);
+        }
+        ensureTrailingEmpty();
+        _pendMarkLocalDirty();
+        fluxolabSavePendenciasNow(true);
+        rerenderPreservingFocus();
+        return;
+      }
+    } else if (autoRemIdx >= 0) {
+      if (!pendRowHasOtherFields(list[autoRemIdx])) {
+        list.splice(autoRemIdx, 1);
+        ensureTrailingEmpty();
+        _pendMarkLocalDirty();
+        fluxolabSavePendenciasNow(true);
+        rerenderPreservingFocus(autoRemIdx);
+        return;
+      } else {
+        list[autoRemIdx].chk_manual = '0';
+        const remEl = document.getElementById(`pnd-${tableName}-r${autoRemIdx}-chk_manual`);
+        if (remEl) pendSyncChkInputElem(remEl, list[autoRemIdx], statsChk, 0);
+        pendSyncChkExcessForModel(tableName, modeloTxt);
+        pendUpdateHeaderTotals(tableName);
+        _pendMarkLocalDirty();
+        fluxolabSavePendenciasNow(true);
+        return;
+      }
+    }
+  }
+
+  pendSyncChkExcessForModel(tableName, modeloTxt);
+  pendUpdateHeaderTotals(tableName);
+  _pendMarkLocalDirty();
+  fluxolabSavePendenciasDebounced();
+}
+
 function fluxolabClearPendTable(tableName) {
   const label = tableName === 'mistas' ? 'Pendências Mistas' : 'Complexas';
   if (confirm(`Tem certeza que deseja limpar a lista ${label}? Os ajustes de tamanho da tabela não serão perdidos.`)) {
-    _fluxolabPendenciasState[tableName] = [{ modelo: '', qtd_wms: '', sugestao: '', obs: '', pecas: '' }];
+    _fluxolabPendenciasState[tableName] = [pendEmptyRow()];
     _pendMarkLocalDirty();
     fluxolabSavePendenciasNow(true);
     fluxolabRenderPendencias();
   }
 }
 
-// HTML da célula Checklists — clicável quando há mais de um checklist
-function pendChkCellHtml(stats, tableName, idx, isFilled) {
-  if (!isFilled) return '';
-  if (!stats || !stats.count) return '-';
-  if (stats.count <= 1) return String(stats.count);
-  const isExpanded = (_pendExpandedRows[tableName] || new Set()).has(idx);
-  return `<span onclick="pendToggleExpand('${tableName}',${idx})" style="cursor:pointer;user-select:none;display:inline-flex;align-items:center;gap:3px" title="Clique para expandir os ${stats.count} checklists">
-    ${stats.count}
-    <span id="pnd-${tableName}-r${idx}-expand-arr" style="font-size:10px;color:var(--muted);display:inline-block;transition:transform .2s;${isExpanded ? 'transform:rotate(180deg)' : ''}">▾</span>
-  </span>`;
+// HTML da célula Checklists — editável (permite dividir a quantia) e clicável na seta para expandir quando > 1
+function pendChkCellHtml(row, statsChk, tableName, idx, isFilled, canExpand, isExpanded) {
+  const hasManualChk = String(row.chk_manual != null ? row.chk_manual : '').trim() !== '';
+  const effChk = pendGetRowChkCount(row, statsChk);
+  const excedente = isFilled ? pendGetChkExcess(tableName, idx) : 0;
+  const chkDisplayVal = !isFilled ? '' : (hasManualChk ? row.chk_manual : (statsChk.count || '-'));
+  const chkColor = !isFilled ? 'var(--muted)' : (excedente > 0 ? '#f87171' : (effChk > 0 ? '#4ade80' : '#f87171'));
+  const inpStyle = `width:100%;height:100%;min-height:36px;border:none;background:transparent;text-align:center;font-weight:900;outline:none;font-family:var(--font);font-size:18px;color:${chkColor};transition:all .2s;display:block;flex:1;min-width:0;max-width:100%;padding:0;box-sizing:border-box;${!isFilled ? 'cursor:default' : 'cursor:text'}`;
+  const arrowHtml = canExpand
+    ? `<span onclick="event.stopPropagation();pendToggleExpand('${tableName}',${idx})" style="cursor:pointer;user-select:none;flex-shrink:0;padding:6px 3px 6px 0;line-height:1;display:inline-flex;align-items:center;justify-content:center" title="Clique para expandir os ${statsChk.count} checklists"><span id="pnd-${tableName}-r${idx}-expand-arr" style="font-size:10px;color:var(--muted);display:inline-block;transition:transform .2s;${isExpanded ? 'transform:rotate(180deg)' : ''}">▾</span></span>`
+    : '';
+  return `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%">
+    <div style="display:flex;align-items:center;justify-content:center;width:100%;padding:0 2px;box-sizing:border-box">
+      <input id="pnd-${tableName}-r${idx}-chk_manual" type="text" size="1" inputmode="numeric" value="${esc(chkDisplayVal)}"
+             class="${excedente > 0 ? 'plan-chk-exceeded' : ''}"
+             ${!isFilled ? 'readonly' : ''}
+             title="${isFilled ? 'Clique para definir/dividir a quantidade de checklists manualmente (total do modelo: ' + (statsChk.count || 0) + ')' : ''}"
+             onfocus="this.style.background='rgba(255,255,255,0.05)';if(!window._pendRestoringChkFocus){this._justFocused=true;if(this.value&&this.value!=='-')this.select();setTimeout(()=>{this._justFocused=false;},250)}"
+             onmouseup="if(this._justFocused){this._justFocused=false;return false;}"
+             onblur="this.style.background='transparent';pendCommitRowChk(this, '${tableName}')"
+             onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"
+             oninput="pendUpdateRowChkInput(this, '${tableName}')"
+             style="${inpStyle}" />
+      ${arrowHtml}
+    </div>
+    <div id="pnd-${tableName}-r${idx}-chk-exc" class="plan-chk-exc" title="${excedente > 0 ? 'Quantidade excedente: +' + excedente + ' acima do total do modelo (' + (statsChk.count || 0) + ')' : ''}" style="display:${excedente > 0 ? 'block' : 'none'};font-size:9px;font-weight:900;color:#f87171;line-height:1.1;padding:0 2px 3px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${excedente > 0 ? '+' + excedente + ' excedente' : ''}</div>
+  </div>`;
 }
 
 // Texto/HTML da célula "Dias em Aberto" (maior valor entre os checklists do modelo)
@@ -1618,14 +2265,46 @@ function updateActiveUsersInTables() {
 // Helpers de cálculo — reaproveita as funções já existentes em planejamento.js
 // (fluxolabPlanGetChecklistStats / fluxolabPlanGetBolsaoStats)
 
+const PEND_SAME_MODEL_PALETTE = [
+  { bg: 'rgba(59, 130, 246, 0.14)', border: '#60a5fa', lightBg: '#eff6ff' },
+  { bg: 'rgba(245, 158, 11, 0.14)', border: '#fbbf24', lightBg: '#fffbeb' },
+  { bg: 'rgba(16, 185, 129, 0.14)', border: '#34d399', lightBg: '#ecfdf5' },
+  { bg: 'rgba(168, 85, 247, 0.14)', border: '#c084fc', lightBg: '#faf5ff' },
+  { bg: 'rgba(236, 72, 153, 0.14)', border: '#f472b6', lightBg: '#fdf2f8' },
+  { bg: 'rgba(6, 182, 212, 0.14)',  border: '#22d3ee', lightBg: '#ecfeff' },
+];
+
+function pendBuildSameModelColorMap(displayList) {
+  const counts = new Map();
+  (displayList || []).forEach(d => {
+    const m = d && d.row && d.row.modelo ? pendNormModelo(d.row.modelo) : '';
+    if (!m) return;
+    counts.set(m, (counts.get(m) || 0) + 1);
+  });
+  const map = new Map();
+  let paletteIdx = 0;
+  (displayList || []).forEach(d => {
+    const m = d && d.row && d.row.modelo ? pendNormModelo(d.row.modelo) : '';
+    if (!m || (counts.get(m) || 0) < 2 || map.has(m)) return;
+    map.set(m, PEND_SAME_MODEL_PALETTE[paletteIdx % PEND_SAME_MODEL_PALETTE.length]);
+    paletteIdx++;
+  });
+  return map;
+}
+
 function fluxolabRenderPendTable(title, tableName, titleColor, themeColor) {
+  pendReconcileChkSplits(tableName, true);
   const rows = _fluxolabPendenciasState[tableName] || [];
   const savedSizes = pendGetSavedSizes();
 
-  // Totais atuais de DOCA, LAB e Checklists (soma de todas as linhas preenchidas)
+  // Totais atuais de DOCA, LAB e Checklists (DOCA/LAB deduplicados por modelo quando dividido)
+  const seenBol = new Set();
   let totalDoca = 0, totalLab = 0;
   rows.forEach(row => {
-    if (!row.modelo) return;
+    if (!row || !row.modelo) return;
+    const norm = pendNormModelo(row.modelo);
+    if (seenBol.has(norm)) return;
+    seenBol.add(norm);
     const statsBol = fluxolabPlanGetBolsaoStats(row.modelo);
     totalDoca += statsBol.doca || 0;
     totalLab += statsBol.lab || 0;
@@ -1641,7 +2320,7 @@ function fluxolabRenderPendTable(title, tableName, titleColor, themeColor) {
 
   // table-layout:fixed => a largura definida no cabeçalho MANDA na coluna
   // (o conteúdo do Bolsão quebra a linha em vez de esticar a tabela).
-  const tableStyle = `width:${totalW}px;table-layout:fixed;border-collapse:separate;border-spacing:0;font-family:var(--font);font-size:14px;text-align:center;border-radius:12px;overflow:hidden;background:rgba(0,0,0,0.2);border:1px solid var(--border2);box-shadow:0 8px 32px rgba(0,0,0,0.3)`;
+  const tableStyle = `width:${totalW}px;table-layout:fixed;border-collapse:separate;border-spacing:0;font-family:var(--font);font-size:14px;text-align:center;border-radius:12px;overflow:hidden;background:transparent;border:1px solid var(--border2);box-shadow:0 8px 32px rgba(0,0,0,0.3)`;
   const thStyle = 'border-bottom:1px solid var(--border2);border-right:1px solid var(--border2);padding:0;font-weight:800;vertical-align:middle;background:#0b0e16;overflow:visible';
   const tdStyle = 'border-bottom:1px solid var(--border2);border-right:1px solid var(--border2);padding:0;vertical-align:middle;overflow:hidden';
   const tdLastStyle = tdStyle;
@@ -1738,6 +2417,7 @@ function fluxolabRenderPendTable(title, tableName, titleColor, themeColor) {
 
   let lastFilledPedido = '';
   const visibleColCount = PEND_COL_DEFS.filter(c => !pendIsColHidden(tableName, c.k)).length;
+  const sameModelColorMap = pendBuildSameModelColorMap(displayList);
 
   displayList.forEach((disp, dispIdx) => {
     const row = disp.row;
@@ -1759,7 +2439,8 @@ function fluxolabRenderPendTable(title, tableName, titleColor, themeColor) {
     const pedGroupBorder = (!maiorDias && pedAtual && pedAnterior && pendNormPedido(pedAtual) !== pendNormPedido(pedAnterior))
       ? 'border-top:2px solid rgba(79,142,247,.45);' : '';
     const _urgTrocaPend = urgCor === 'laranja';
-    const rowBg = dispIdx % 2 === 0 ? 'rgba(255,255,255,0.015)' : 'transparent';
+    const sameModelGrp = isFilled ? sameModelColorMap.get(pendNormModelo(row.modelo)) : null;
+    const rowBg = sameModelGrp ? sameModelGrp.bg : 'transparent';
     const canExpand = !listaDetalhada && isFilled && statsChk.count > 1;
     const isExpanded = canExpand && (_pendExpandedRows[tableName] || new Set()).has(idx);
 
@@ -1772,13 +2453,14 @@ function fluxolabRenderPendTable(title, tableName, titleColor, themeColor) {
     const hObs = savedSizes[idObs] || '36px';
     const idPecas = `pnda-${tableName}-r${idx}-pecas`;
     const hPecas = savedSizes[idPecas] || '36px';
-    const rowBorderLeft = '';
-    const virtualBg = isVirtual ? 'opacity:.78;' : '';
+    const rowBorderLeft = sameModelGrp ? `box-shadow:inset 3px 0 0 ${sameModelGrp.border};` : '';
+    const rowLightVar = sameModelGrp ? `--same-model-light-bg:${sameModelGrp.lightBg};` : '';
+    const rowClassAttr = sameModelGrp ? ' class="pend-same-model"' : '';
+    const virtualBg = '';
 
-    const chkHtml = !isFilled ? '' : (
-      isDetailed ? `<span style="font-size:11px;font-weight:800;color:var(--muted)">${disp.chkSeq}/${statsChk.count}</span>` :
-      pendChkCellHtml(statsChk, tableName, idx, true)
-    );
+    const chkHtml = (isDetailed || listaDetalhada)
+      ? (!isFilled ? '' : (isDetailed ? `<span style="font-size:11px;font-weight:800;color:var(--muted)">${disp.chkSeq}/${statsChk.count}</span>` : (statsChk.count || '-')))
+      : pendChkCellHtml(row, statsChk, tableName, idx, isFilled, canExpand, isExpanded);
     const mediaHtml = !isFilled ? '' : (
       isDetailed ? pendDiasUteisItemHtml(disp.itemStats) : pendDiasUteisHtml(statsChk)
     );
@@ -1804,13 +2486,13 @@ function fluxolabRenderPendTable(title, tableName, titleColor, themeColor) {
     const editFields = isVirtual
       ? `<td style="${tdStyle};color:var(--muted);font-size:14px${hid('qtd_wms')}">—</td>
          <td style="${tdStyle};color:var(--muted);font-size:14px${hid('sugestao')}">—</td>`
-      : `<td style="${tdStyle};background:rgba(255,255,255,0.02)${hid('qtd_wms')}">
+      : `<td style="${tdStyle}${hid('qtd_wms')}">
            <input id="pnd-${tableName}-r${idx}-qtd_wms" type="text" value="${row.qtd_wms || ''}"
                   onfocus="${inpFocus}" onblur="${inpBlur}"
                   onchange="fluxolabUpdateRowElemPend(this, '${tableName}', 'qtd_wms')"
                   style="${inpBase};min-width:0;box-sizing:border-box" />
          </td>
-         <td style="${tdStyle};background:rgba(255,255,255,0.02)${hid('sugestao')}">
+         <td style="${tdStyle}${hid('sugestao')}">
            <input id="pnd-${tableName}-r${idx}-sugestao" type="text" value="${row.sugestao || ''}"
                   onfocus="${inpFocus}" onblur="${inpBlur}"
                   onchange="fluxolabUpdateRowElemPend(this, '${tableName}', 'sugestao')"
@@ -1857,10 +2539,10 @@ function fluxolabRenderPendTable(title, tableName, titleColor, themeColor) {
             onmouseleave="this.parentNode.setAttribute('draggable','false')"`;
 
     html += `
-      <tr data-pnd-idx="${idx}" data-pnd-virtual="${isVirtual ? '1' : '0'}" data-pnd-pedido="${esc(pedAtual)}"
-          style="background:${rowBg};transition:background .2s;${rowBorderLeft}${virtualBg}${pedGroupBorder}"
+      <tr${rowClassAttr} data-pnd-idx="${idx}" data-pnd-virtual="${isVirtual ? '1' : '0'}" data-pnd-pedido="${esc(pedAtual)}"
+          style="background:${rowBg};transition:background .2s;${rowBorderLeft}${rowLightVar}${virtualBg}${pedGroupBorder}"
           ${dragAttrs}
-          onmouseover="this.style.background='rgba(255,255,255,0.04)'"
+          onmouseover="this.style.background='rgba(255,255,255,0.05)'"
           onmouseout="this.style.background='${rowBg}'">
 
         <td style="${tdStyle};padding:4px;text-align:center${hid('del')}">
@@ -1891,10 +2573,10 @@ function fluxolabRenderPendTable(title, tableName, titleColor, themeColor) {
 
         ${editFields}
 
-        <td id="pnd-${tableName}-r${idx}-doca" class="doca-cell" style="${tdStyle};background:rgba(34,211,238,0.05);color:#22d3ee;font-weight:900;font-size:18px;text-shadow:0 0 8px rgba(34,211,238,0.4)${hid('doca')}">
+        <td id="pnd-${tableName}-r${idx}-doca" class="doca-cell" style="${tdStyle};color:#22d3ee;font-weight:900;font-size:18px;text-shadow:0 0 8px rgba(34,211,238,0.4)${hid('doca')}">
           ${isFilled && !isVirtual ? (statsBol.doca || '-') : (isFilled && isVirtual ? '—' : '')}
         </td>
-        <td id="pnd-${tableName}-r${idx}-lab" class="lab-cell" title="${esc(isFilled && typeof fluxolabPlanGetLabTooltip === 'function' ? fluxolabPlanGetLabTooltip(row.modelo) : labTooltipHdr)}" style="${tdStyle};background:rgba(167,139,250,0.05);color:#a78bfa;font-weight:900;font-size:18px;text-shadow:0 0 8px rgba(167,139,250,0.4);cursor:help${hid('lab')}">
+        <td id="pnd-${tableName}-r${idx}-lab" class="lab-cell" title="${esc(isFilled && typeof fluxolabPlanGetLabTooltip === 'function' ? fluxolabPlanGetLabTooltip(row.modelo) : labTooltipHdr)}" style="${tdStyle};color:#a78bfa;font-weight:900;font-size:18px;text-shadow:0 0 8px rgba(167,139,250,0.4);cursor:help${hid('lab')}">
           ${isFilled && !isVirtual ? (statsBol.lab || '-') : (isFilled && isVirtual ? '—' : '')}
         </td>
 
@@ -1935,6 +2617,9 @@ function _pendInjectLightCss(){
   st.textContent = `
     .pend-light table{background:#fff !important;border-color:#cbd5e1 !important;box-shadow:0 4px 18px rgba(0,0,0,.12) !important}
     .pend-light table th,.pend-light table td{background:#fff !important;border-color:#cbd5e1 !important}
+    .pend-light table tbody tr.pend-same-model{background:var(--same-model-light-bg) !important}
+    .pend-light table tbody tr.pend-same-model td{background:transparent !important}
+    .pend-light table tbody tr.pend-same-model textarea,.pend-light table tbody tr.pend-same-model input:not([type=checkbox]),.pend-light table tbody tr.pend-same-model select{background:transparent !important}
     .pend-light table thead tr:first-child th{background:#f1f5f9 !important}
     .pend-light table thead tr:nth-child(2) th{background:#e2e8f0 !important}
     .pend-light table tbody tr:hover td{background:#f8fafc !important}
@@ -1943,6 +2628,7 @@ function _pendInjectLightCss(){
     .pend-light table ::placeholder{color:#64748b !important;opacity:1}
     .pend-light table button,.pend-light table label{background:#f1f5f9 !important;border-color:#94a3b8 !important}
     .pend-light table button[onclick^="fluxolabClearPendTable"]{background:#dc2626 !important;color:#fff !important;border-color:#dc2626 !important}
+    .pend-light table .plan-chk-exc,.pend-light table input.plan-chk-exceeded{color:#dc2626 !important}
     .pend-light table [id$="-colmenu"]{background:#fff !important;border-color:#94a3b8 !important;box-shadow:0 12px 32px rgba(0,0,0,.25) !important}
   `;
   document.head.appendChild(st);

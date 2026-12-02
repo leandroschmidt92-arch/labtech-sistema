@@ -24223,16 +24223,162 @@ function qualOnPrintTextAreaInput(){
   qualRenderTotaisModelo();
 }
 
+function _qualNormalizeSkuVal(v){
+  if(v && typeof v === 'object') v = v.sku || '';
+  const s = String(v == null ? '' : v).trim();
+  if(!s || s === '—' || s === '-') return '';
+  return s;
+}
+
+function _qualGetModelExternalSkus(modelo, selbsDoModelo){
+  const skus = [];
+  const seen = new Set();
+  const addSku = (raw) => {
+    const s = _qualNormalizeSkuVal(raw);
+    if(!s) return;
+    const up = s.toUpperCase();
+    if(!seen.has(up)){ seen.add(up); skus.push(s); }
+  };
+
+  if(Array.isArray(selbsDoModelo)){
+    for(const code of selbsDoModelo){
+      addSku(typeof getEquipSku === 'function' ? getEquipSku(code) : null);
+    }
+  }
+
+  if(skus.length === 0 && typeof equipamentos === 'object' && equipamentos){
+    const normModel = typeof _fluxolabNormModel === 'function'
+      ? _fluxolabNormModel
+      : (v => String(v || '').toUpperCase().replace(/\s+/g, ' ').trim());
+    const targetNorm = normModel(modelo);
+    const skusObj = (typeof _equipSkus === 'object' && _equipSkus) ? _equipSkus : {};
+    for(const [k, nome] of Object.entries(equipamentos)){
+      if(normModel(nome) === targetNorm && skusObj[k]){
+        addSku(skusObj[k]);
+      }
+    }
+  }
+  return skus;
+}
+
+function _qualCopyExternalSku(sku, btn){
+  const val = String(sku || '').trim();
+  if(!val) return;
+  const onDone = () => {
+    if(btn){
+      if(btn._copyTimer) clearTimeout(btn._copyTimer);
+      const origHtml = btn.dataset.origHtml || btn.innerHTML;
+      btn.dataset.origHtml = origHtml;
+      btn.innerHTML = '<span style="color:#4ade80">✓ Copiado</span>';
+      btn.style.borderColor = 'rgba(74,222,128,.6)';
+      btn._copyTimer = setTimeout(() => {
+        btn.innerHTML = origHtml;
+        btn.style.borderColor = 'var(--border2)';
+      }, 1500);
+    }
+    if(typeof toast === 'function') toast('Código copiado: ' + val);
+  };
+  const fallback = () => {
+    const ta = document.createElement('textarea');
+    ta.value = val;
+    ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch(e){}
+    document.body.removeChild(ta);
+    onDone();
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(val).then(onDone).catch(fallback);
+  } else {
+    fallback();
+  }
+}
+
+function _qualAbrirZoomSku(sku, modelo){
+  const val = String(sku || '').trim();
+  if(!val) return;
+  const old = document.getElementById('modal-qual-sku-zoom');
+  if(old) old.remove();
+
+  const ov = document.createElement('div');
+  ov.id = 'modal-qual-sku-zoom';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(10,12,20,.84);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:20px';
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--bg2);border:1px solid var(--border2);border-radius:16px;padding:22px 26px;max-width:360px;width:92%;display:flex;flex-direction:column;align-items:center;gap:14px;box-shadow:0 20px 60px rgba(0,0,0,.6);text-align:center';
+
+  const title = document.createElement('div');
+  title.style.cssText = 'font-size:14px;font-weight:800;color:var(--text)';
+  title.textContent = 'Código do Produto Externo';
+
+  const sub = document.createElement('div');
+  sub.style.cssText = 'font-size:11px;color:var(--muted);line-height:1.4;word-break:break-word';
+  sub.textContent = modelo || '';
+
+  const qrCard = document.createElement('div');
+  qrCard.style.cssText = 'background:#fff;padding:12px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 4px 16px rgba(0,0,0,.35)';
+  const qrImg = document.createElement('img');
+  qrImg.alt = 'QR Código do Produto Externo ' + val;
+  qrImg.src = _qualGerarQrDataUrl(val, 220);
+  qrImg.style.cssText = 'width:220px;height:220px;display:block';
+  qrCard.appendChild(qrImg);
+
+  const codeRow = document.createElement('div');
+  codeRow.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:8px;width:100%';
+  const codeText = document.createElement('div');
+  codeText.style.cssText = 'font-family:var(--mono);font-size:16px;font-weight:800;color:var(--text);letter-spacing:.03em;word-break:break-all';
+  codeText.textContent = val;
+
+  const btns = document.createElement('div');
+  btns.style.cssText = 'display:flex;gap:8px;width:100%;margin-top:2px';
+
+  const btnCopy = document.createElement('button');
+  btnCopy.type = 'button';
+  btnCopy.innerHTML = '⧉ Copiar código';
+  btnCopy.style.cssText = 'flex:1;padding:9px 14px;border-radius:9px;border:1px solid var(--border2);background:var(--accent);color:#fff;font-family:var(--font);font-size:12px;font-weight:700;cursor:pointer';
+  btnCopy.onclick = () => _qualCopyExternalSku(val, btnCopy);
+
+  const btnClose = document.createElement('button');
+  btnClose.type = 'button';
+  btnClose.textContent = 'Fechar';
+  btnClose.style.cssText = 'padding:9px 14px;border-radius:9px;border:1px solid var(--border2);background:var(--bg3);color:var(--muted);font-family:var(--font);font-size:12px;font-weight:600;cursor:pointer';
+  btnClose.onclick = () => ov.remove();
+
+  btns.append(btnCopy, btnClose);
+  codeRow.append(codeText, btns);
+  box.append(title, sub, qrCard, codeRow);
+  ov.appendChild(box);
+  document.body.appendChild(ov);
+
+  const onKey = e => {
+    if(e.key === 'Escape'){
+      ov.remove();
+      document.removeEventListener('keydown', onKey);
+    }
+  };
+  document.addEventListener('keydown', onKey);
+  ov.addEventListener('click', e => {
+    if(e.target === ov){
+      ov.remove();
+      document.removeEventListener('keydown', onKey);
+    }
+  });
+}
+
 function qualRenderTotaisModelo(){
   const target = document.getElementById('qual-totais-por-modelo');
   if(!target) return;
   const ta = document.getElementById('qual-print-textarea');
   const bip = qualParseBipados(ta ? ta.value : '');
   const counts = new Map();
+  const modelSelbs = new Map();
   for(const code of bip){
     const m = getEquipName(code) || null;
     if(!m) continue;
     counts.set(m, (counts.get(m)||0)+1);
+    if(!modelSelbs.has(m)) modelSelbs.set(m, []);
+    modelSelbs.get(m).push(code);
   }
   target.innerHTML = '';
   const entries = Array.from(counts.entries()).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
@@ -24246,10 +24392,10 @@ function qualRenderTotaisModelo(){
   tbl.style.cssText='width:100%;border-collapse:collapse;font-size:12px';
   const thead = document.createElement('thead');
   const thr = document.createElement('tr');
-  [['MODELO','left'],['QUANTIDADE','right'],['CHECKLIST','center']].forEach(([txt,align])=>{
+  [['MODELO','left'],['CÓD. PRODUTO EXTERNO','center'],['QUANTIDADE','right'],['CHECKLIST','center']].forEach(([txt,align])=>{
     const th=document.createElement('th');
     th.textContent=txt;
-    th.style.cssText=`text-align:${align};padding:4px 8px;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid var(--border2);font-weight:600`;
+    th.style.cssText=`text-align:${align};padding:4px 8px;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid var(--border2);font-weight:600;white-space:nowrap`;
     thr.append(th);
   });
   thead.append(thr); tbl.append(thead);
@@ -24384,6 +24530,56 @@ function qualRenderTotaisModelo(){
     const tdM=document.createElement('td'); tdM.textContent=modelo; tdM.title=modelo;
     tdM.style.cssText='padding:7px 8px;font-size:11px;color:var(--text);max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
 
+    // Coluna CÓD. PRODUTO EXTERNO (QR Code + código abaixo para copiar)
+    const tdSku=document.createElement('td');
+    tdSku.style.cssText='padding:6px 8px;text-align:center;vertical-align:middle';
+    const skusModelo = _qualGetModelExternalSkus(modelo, modelSelbs.get(modelo));
+    if(!skusModelo.length){
+      const emptySku = document.createElement('span');
+      emptySku.textContent = '—';
+      emptySku.title = 'Código do Produto Externo não cadastrado na aba Equipamentos';
+      emptySku.style.cssText = 'color:var(--muted);font-size:11px';
+      tdSku.appendChild(emptySku);
+    } else {
+      const skusWrap = document.createElement('div');
+      skusWrap.style.cssText = 'display:inline-flex;align-items:flex-start;justify-content:center;gap:10px;flex-wrap:wrap';
+      skusModelo.forEach(skuVal => {
+        const itemWrap = document.createElement('div');
+        itemWrap.style.cssText = 'display:inline-flex;flex-direction:column;align-items:center;gap:4px';
+
+        const qrBox = document.createElement('div');
+        qrBox.title = 'Clique para ampliar QR Code (' + skuVal + ')';
+        qrBox.style.cssText = 'background:#fff;padding:4px;border-radius:6px;cursor:zoom-in;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,.25);transition:transform .12s';
+        qrBox.onmouseenter = () => { qrBox.style.transform = 'scale(1.06)'; };
+        qrBox.onmouseleave = () => { qrBox.style.transform = 'scale(1)'; };
+        qrBox.onclick = () => _qualAbrirZoomSku(skuVal, modelo);
+
+        const qrImg = document.createElement('img');
+        qrImg.alt = 'QR ' + skuVal;
+        qrImg.src = _qualGerarQrDataUrl(skuVal, 160);
+        qrImg.style.cssText = 'width:52px;height:52px;display:block';
+        qrBox.appendChild(qrImg);
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.title = 'Clique para copiar o Código do Produto Externo';
+        copyBtn.style.cssText = 'display:inline-flex;align-items:center;gap:4px;background:var(--bg);border:1px solid var(--border2);border-radius:6px;padding:2px 7px;color:var(--text);font-family:var(--mono);font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;transition:all .15s';
+        const codeSpan = document.createElement('span');
+        codeSpan.textContent = skuVal;
+        const iconSpan = document.createElement('span');
+        iconSpan.textContent = '⧉';
+        iconSpan.style.cssText = 'opacity:.7;font-size:10px';
+        copyBtn.append(codeSpan, iconSpan);
+        copyBtn.onmouseenter = () => { if(!copyBtn._copyTimer) copyBtn.style.borderColor = 'var(--accent)'; };
+        copyBtn.onmouseleave = () => { if(!copyBtn._copyTimer) copyBtn.style.borderColor = 'var(--border2)'; };
+        copyBtn.onclick = () => _qualCopyExternalSku(skuVal, copyBtn);
+
+        itemWrap.append(qrBox, copyBtn);
+        skusWrap.appendChild(itemWrap);
+      });
+      tdSku.appendChild(skusWrap);
+    }
+
     // Coluna QUANTIDADE com badge de saldo acumulado
     const tdQ=document.createElement('td');
     tdQ.style.cssText='padding:7px 8px;text-align:right;font-weight:700;color:var(--accent);font-size:13px';
@@ -24436,7 +24632,7 @@ function qualRenderTotaisModelo(){
 
     wrapC.append(inp, btnConf);
     tdC.append(wrapC);
-    tr.append(tdM,tdQ,tdC); tbody.append(tr);
+    tr.append(tdM,tdSku,tdQ,tdC); tbody.append(tr);
   }
 
   tbl.append(tbody); target.append(tbl);
@@ -25458,6 +25654,11 @@ function _qualGerarQrDataUrl(texto, size) {
       const svgEl = writer.write(t, s, s);
       if (svgEl) {
         if (!svgEl.getAttribute('xmlns')) svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        if (!svgEl.getAttribute('viewBox')) {
+          const w = svgEl.getAttribute('width') || s;
+          const h = svgEl.getAttribute('height') || s;
+          svgEl.setAttribute('viewBox', `0 0 ${w} ${h}`);
+        }
         const xml = new XMLSerializer().serializeToString(svgEl);
         return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
       }
@@ -32407,7 +32608,7 @@ async function fluxolabIncluirModeloNoPlano(destino, modelo){
   modelo = String(modelo || '').trim();
   if (!modelo) return;
 
-  const emptyRow = () => ({ modelo: '', qtd_wms: '', sugestao: '', obs: '', pecas: '' });
+  const emptyRow = () => ({ modelo: '', chk_manual: '', chk_auto_rem: false, qtd_wms: '', sugestao: '', obs: '', pecas: '' });
   const ensureTrailingEmpty = (list) => {
     if (!list.length || String(list[list.length - 1].modelo || '').trim()) list.push(emptyRow());
   };

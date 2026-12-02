@@ -144,6 +144,7 @@
     if (!body) return;
     var wrapper = body.querySelector('div');
     if (wrapper) { wrapper.style.pointerEvents = 'none'; wrapper.style.userSelect = 'text'; }
+    body.querySelectorAll('input, textarea').forEach(function(el) { el.readOnly = true; el.tabIndex = -1; });
     body.querySelectorAll('button').forEach(function(btn) {
       var txt = (btn.textContent || '').trim().toLowerCase();
       if (txt.includes('limpar') || txt.includes('colunas')) {
