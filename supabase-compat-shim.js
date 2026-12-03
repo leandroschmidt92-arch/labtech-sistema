@@ -40,7 +40,7 @@ function createSupabaseCompatShim(supa) {
   const _blobCache = new Map();     // blobKey -> { data, ts, hasSub, loaded }
   const _blobInflight = new Map();  // blobKey -> Promise
   const BLOB_TTL_MS = 15000; // ↑ TTL maior reduz re-fetches redundantes (era 8s)
-  const BLOB_SUB_MAX_AGE_MS = 30000; // mesmo com hasSub, expira após 30s para evitar cache obsoleto se perder broadcast
+  const BLOB_SUB_MAX_AGE_MS = 300000; // com hasSub + shim_bus ativo, cache é atualizado em tempo real; revalida após 5min
 
   function _sanitizeFluxolabBlob(data) {
     if (!data || typeof data !== 'object') return {};
@@ -238,8 +238,17 @@ function createSupabaseCompatShim(supa) {
 
   const _CL_RAW_LS_KEY = 'sb_cl_raw_map_v1';
   const _CL_RAW_TS_KEY = 'sb_cl_raw_ts_v1';
+  const _rowsInflight = new Map(); // flightKey -> Promise (deduplica GETs concorrentes)
 
-  async function rowsGet(cfg, p, filters) {
+  function _rowsFlightKey(cfg, p, filters) {
+    const { dateKey, id } = resolveRows(cfg, p);
+    const fStr = (filters && filters.length)
+      ? filters.map(f => f.field + '=' + String(f.value)).sort().join('&')
+      : '';
+    return cfg.table + '|' + (dateKey || '') + '|' + (id === undefined ? '*' : id) + '|' + fStr;
+  }
+
+  async function _rowsGetImpl(cfg, p, filters) {
     const { dateKey, id, isCollection } = resolveRows(cfg, p);
     // OTIMIZAÇÃO EGRESS: para fluxolab_checklists (planilha de ~560 linhas),
     // valida pelo timestamp leve em app_config ('checklists_import_at') antes de baixar a tabela inteira.
@@ -249,9 +258,15 @@ function createSupabaseCompatShim(supa) {
         const localTs  = localStorage.getItem(_CL_RAW_TS_KEY);
         const { data: cfgRow, error: cfgErr } = await supa.from('app_config').select('value').eq('key', 'checklists_import_at').maybeSingle();
         const serverTs = (!cfgErr && cfgRow && cfgRow.value && cfgRow.value.ts) ? String(cfgRow.value.ts) : null;
+        const serverCount = (!cfgErr && cfgRow && cfgRow.value && typeof cfgRow.value.count === 'number') ? cfgRow.value.count : null;
         if (localRaw && localTs && serverTs && localTs === serverTs) {
           const parsed = JSON.parse(localRaw);
-          if (parsed && typeof parsed === 'object') return Object.keys(parsed).length ? parsed : null;
+          if (parsed && typeof parsed === 'object') {
+            const localCount = Object.keys(parsed).filter(k => k !== '_importedAt').length;
+            if (serverCount === null || localCount === serverCount) {
+              return Object.keys(parsed).length ? parsed : null;
+            }
+          }
         }
         const { data } = await supa.from(cfg.table).select('id,raw');
         if (!data || !data.length) {
@@ -277,11 +292,28 @@ function createSupabaseCompatShim(supa) {
       const { data } = await q.eq('id', id).maybeSingle();
       return data ? data.raw : null;
     }
+    if (cfg.table === 'fluxolab_log' && (!filters || !filters.length)) {
+      q = q.order('id', { ascending: false }).limit(200);
+    }
     const { data } = await q;
     if (!data || !data.length) return null;
     const out = {};
     for (const row of data) out[row.id] = row.raw;
     return out;
+  }
+
+  async function rowsGet(cfg, p, filters) {
+    const key = _rowsFlightKey(cfg, p, filters);
+    const { isCollection } = resolveRows(cfg, p);
+    let prom = _rowsInflight.get(key);
+    if (!prom) {
+      prom = _rowsGetImpl(cfg, p, filters).finally(() => {
+        if (_rowsInflight.get(key) === prom) _rowsInflight.delete(key);
+      });
+      _rowsInflight.set(key, prom);
+    }
+    const res = await prom;
+    return (isCollection && res && typeof res === 'object') ? Object.assign({}, res) : res;
   }
 
   async function rowsWriteOne(cfg, id, dateKey, value) {
@@ -631,12 +663,25 @@ function createSupabaseCompatShim(supa) {
   // que N listeners não disparem todos ao mesmo tempo (N × GET = spike).
   const STAGGER_BASE_MS = 200;  // intervalo base entre cada resync
   const STAGGER_JITTER  = 150;  // jitter aleatório extra por listener
+  let _lastStaggeredResyncTs = 0;
   function _staggeredResyncs(resyncsSet) {
+    const now = Date.now();
+    // Evita disparar 2 rajadas seguidas se múltiplos listeners de visibilitychange reagirem no mesmo retorno
+    if (now - _lastStaggeredResyncTs < 3000) return;
+    _lastStaggeredResyncTs = now;
     let delay = 0;
+    const keyDelays = new Map();
     resyncsSet.forEach((fn) => {
-      const d = delay;
+      const key = fn && fn._resyncKey;
+      let d;
+      if (key && keyDelays.has(key)) {
+        d = keyDelays.get(key);
+      } else {
+        d = delay;
+        if (key) keyDelays.set(key, d);
+        delay += STAGGER_BASE_MS + Math.floor(Math.random() * STAGGER_JITTER);
+      }
       setTimeout(() => { try { fn(); } catch (e) {} }, d);
-      delay += STAGGER_BASE_MS + Math.floor(Math.random() * STAGGER_JITTER);
     });
   }
 
@@ -758,6 +803,7 @@ function createSupabaseCompatShim(supa) {
   function _resumeAll() {
     if (!_paused) return;
     _paused = false;
+    _tabHiddenAt = 0;
     // OTIMIZAÇÃO I: NÃO limpar o blobCache inteiro — preserva dados válidos
     // e evita re-fetch de blobs que não mudaram enquanto a aba estava pausada.
     // O Realtime bus entrega qualquer mudança real assim que reconectar.
@@ -873,6 +919,7 @@ function createSupabaseCompatShim(supa) {
         cb(makeSnapshot(cache));
       }).catch(() => {});
     };
+    resync._resyncKey = _rowsFlightKey(cfg, p, filters);
 
     // Bus: aplica o delta publicado pelo autor da escrita, sem refetch.
     const relevant = (ev) =>

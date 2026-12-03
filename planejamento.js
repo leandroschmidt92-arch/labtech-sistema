@@ -575,7 +575,7 @@ function fluxolabApplyRemoteSync(remoteData) {
               cellLab.title = val ? fluxolabPlanGetLabTooltip(val) : FLUXOLAB_LAB_TOOLTIP_HEADER;
             }
             if (cellQual) cellQual.innerText = val ? (statsBol.qual || '-') : '';
-            if (cellBadge) cellBadge.innerHTML = planBadgeHtml(statsChk.count, !!val, statsChk.urgencias, statsChk.trocas, statsChk.urgenciasTT);
+            if (cellBadge) cellBadge.innerHTML = planBadgeHtml(statsChk.count, !!val, statsChk.urgencias, statsChk.trocas, statsChk.urgenciasTT, val);
             planSyncRowExpandState(t, i, localRow, statsChk);
           }
         }
@@ -712,7 +712,7 @@ function fluxolabUpdateRowElem(elem, tableName, field, isCommit) {
       cellLab.title = value ? fluxolabPlanGetLabTooltip(value) : FLUXOLAB_LAB_TOOLTIP_HEADER;
     }
     if (cellQual) cellQual.innerText = value ? (statsBol.qual || '-') : '';
-    if (cellBadge) cellBadge.innerHTML = planBadgeHtml(statsChk.count, !!value, statsChk.urgencias, statsChk.trocas, statsChk.urgenciasTT);
+    if (cellBadge) cellBadge.innerHTML = planBadgeHtml(statsChk.count, !!value, statsChk.urgencias, statsChk.trocas, statsChk.urgenciasTT, value);
     planSyncRowExpandState(tableName, index, rowObj, statsChk);
     fluxolabUpdateTotalChk(tableName);
     if (needColorRerender) {
@@ -1286,7 +1286,7 @@ window._fluxolabEnsureModelosDatalist = _fluxolabEnsureModelosDatalist;
 // Badge visual ao lado do modelo: indica se existe checklist importado para ele
 // e exibe badges pequenos só com o número (quantidade) de Urgências (vermelho), Trocas Técnicas (amarelo/laranja)
 // e o badge pequeno compacto "Urgência TT" (do tamanho de ✓ CHECKLIST)
-function planBadgeHtml(count, filled, urgencias, trocas, urgenciasTT) {
+function planBadgeHtml(count, filled, urgencias, trocas, urgenciasTT, modelo) {
   if (!filled) return '';
   let html = '';
   const nUrg = Number(urgencias || 0);
@@ -1300,6 +1300,9 @@ function planBadgeHtml(count, filled, urgencias, trocas, urgenciasTT) {
   }
   if (nUrg > 0) {
     html += `<span title="Urgência" style="background:rgba(239,68,68,0.20);color:#f87171;border:1px solid rgba(239,68,68,0.55);font-size:13px;font-weight:900;padding:3px 10px;border-radius:12px;white-space:nowrap;flex-shrink:0;letter-spacing:0.03em;line-height:1.2">URG.${nUrg > 1 ? ' (' + nUrg + ')' : ''}</span>`;
+  }
+  if (modelo && typeof window._fluxolabModeloOkBadgeHtml === 'function') {
+    html += window._fluxolabModeloOkBadgeHtml(modelo);
   }
   if (count > 0) {
     html += `<span style="background:rgba(74,222,128,0.15);color:#4ade80;font-size:13px;font-weight:900;padding:2px 8px;border-radius:10px;white-space:nowrap;flex-shrink:0;line-height:1.2" title="Possui checklist">✓</span>`;
@@ -1796,7 +1799,7 @@ function fluxolabBuildPlanRowHtml(tableName, row, idx, themeColor, savedSizes, s
                    onchange="fluxolabUpdateRowElem(this, '${tableName}', 'modelo', true)" 
                    style="flex:1;min-width:0;height:100%;min-height:36px;border:none;background:transparent;text-align:left;font-weight:800;outline:none;font-family:var(--font);font-size:15px;color:${themeColor};padding:0" />
             <span id="plan-${tableName}-r${idx}-expand-wrap" style="display:inline-flex;align-items:center">${planExpandBtnHtml(tableName, idx, statsChk.count, isFilled, isExpanded, themeColor)}</span>
-            <span id="plan-${tableName}-r${idx}-badge" style="display:flex;align-items:center;gap:4px">${planBadgeHtml(statsChk.count, isFilled, statsChk.urgencias, statsChk.trocas, statsChk.urgenciasTT)}</span>
+            <span id="plan-${tableName}-r${idx}-badge" style="display:flex;align-items:center;gap:4px">${planBadgeHtml(statsChk.count, isFilled, statsChk.urgencias, statsChk.trocas, statsChk.urgenciasTT, row.modelo)}</span>
           </div>
         </td>
         
@@ -2076,5 +2079,30 @@ if (typeof window !== 'undefined' && !window._fxStickyTheadBound) {
   window.addEventListener('resize', fluxolabSyncStickyTheads, { passive: true });
 }
 // OTIMIZAÇÃO EGRESS/REALTIME: Planejamento carrega sob demanda ao abrir a aba FluxoLAB → Planejamento.
+function planRefreshBolsoesLive() {
+  if (typeof _fluxolabPlanLoaded === 'undefined' || !_fluxolabPlanLoaded || typeof _fluxolabPlanejamentoState === 'undefined') return;
+  Object.keys(PLAN_ROW_MIN).forEach(tableName => {
+    const rows = _fluxolabPlanejamentoState[tableName] || [];
+    rows.forEach((row, idx) => {
+      const val = row && row.modelo ? row.modelo : '';
+      const cellBadge = document.getElementById(`plan-${tableName}-r${idx}-badge`);
+      if (cellBadge) {
+        const statsChk = val ? fluxolabPlanGetChecklistStats(val) : { count: 0, urgencias: 0, trocas: 0, urgenciasTT: 0 };
+        cellBadge.innerHTML = planBadgeHtml(statsChk.count, !!val, statsChk.urgencias, statsChk.trocas, statsChk.urgenciasTT, val);
+      }
+      const statsBol = val ? fluxolabPlanGetBolsaoStats(val) : { doca: 0, lab: 0, qual: 0 };
+      const cellDoca = document.getElementById(`plan-${tableName}-r${idx}-doca`);
+      if (cellDoca) cellDoca.innerText = val ? (statsBol.doca || '-') : '';
+      const cellLab = document.getElementById(`plan-${tableName}-r${idx}-lab`);
+      if (cellLab) {
+        cellLab.innerText = val ? (statsBol.lab || '-') : '';
+        cellLab.title = val ? fluxolabPlanGetLabTooltip(val) : FLUXOLAB_LAB_TOOLTIP_HEADER;
+      }
+      const cellQual = document.getElementById(`plan-${tableName}-r${idx}-qual`);
+      if (cellQual) cellQual.innerText = val ? (statsBol.qual || '-') : '';
+    });
+  });
+}
+window.planRefreshBolsoesLive = planRefreshBolsoesLive;
 
 

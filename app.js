@@ -245,12 +245,8 @@ async function _fluxolabFetchMovLogRecent() {
 }
 
 function fluxolabStartLogListener() {
-  if (_fluxolabLogListener) {
-    _fluxolabFetchMovLogRecent();
-    return;
-  }
-  _fluxolabFetchMovLogRecent();
-  // Sem limitToLast: no Supabase o corte por id não reflete o campo ts.
+  if (_fluxolabLogListener) return;
+  // Sem limitToLast: o shim já ordena por id DESC e limita aos 200 mais recentes.
   // Ordenamos sempre por ts no cliente após carregar.
   _fluxolabLogListener = _db.ref('/fluxolab_log')
     .on('value', snap => {
@@ -1213,7 +1209,7 @@ window._db = _db; // exposto globalmente para os patches de integração
 // principal do alto consumo (86% do egresso). Este gerenciador replica o
 // mesmo comportamento de pausa/retomada já implementado no shim.
 const _rtPauseManager = (() => {
-  const PAUSE_AFTER_MS = 30000; // 30s — permite alternar abas brevemente sem perder o canal Realtime
+  const PAUSE_AFTER_MS = 300000; // 5min — alinhado ao shim para evitar quedas e rajadas de reconexão em Alt+Tab rápido
   const _channels = new Set();  // Set de entries { ref, name, reopen }
   let _bgTimer = null;
   let _paused = false;
@@ -2250,7 +2246,7 @@ function bootApp(){
   const _yesterdayDk = _yesterday.toDateString().replace(/ /g,'_');
 
   const _fetchPrevDay = (prevDk) => {
-    dbGet('/history/'+prevDk).then(prevSnap => {
+    dbGet('/history/' + prevDk).then(prevSnap => {
       if(!prevSnap) return;
       const todayStart = (() => { const d = new Date(); d.setHours(0,0,0,0); return d.getTime(); })();
       const allPrev = Object.entries(prevSnap)
@@ -2450,6 +2446,7 @@ document.addEventListener('DOMContentLoaded', function(){
     const sbUser = session && session.user;
 
     if(!sbUser){
+      window._sbAdminCheckCache = null;
       // Sem sessão no Supabase — exige e-mail/senha antes de exibir o PIN.
       if(!currentUser) _gateShow('gate-view');
       return;
@@ -2460,7 +2457,13 @@ document.addEventListener('DOMContentLoaded', function(){
 
     // Reconfirma no servidor se este usuário está autorizado como admin.
     // (RLS da tabela só deixa cada usuário ver a própria linha.)
-    _supa.from('admin_users').select('user_id').eq('user_id', sbUser.id).maybeSingle()
+    // Em TOKEN_REFRESHED/foco na mesma sessão, evita repetir SELECT se já verificado recentemente.
+    ( (!wantsAdmin && window._sbAdminCheckCache && window._sbAdminCheckCache.uid === sbUser.id && (_event === 'TOKEN_REFRESHED' || Date.now() - window._sbAdminCheckCache.ts < 600000))
+      ? Promise.resolve({ data: window._sbAdminCheckCache.isAdmin ? { user_id: sbUser.id } : null, error: null })
+      : _supa.from('admin_users').select('user_id').eq('user_id', sbUser.id).maybeSingle().then(res => {
+          if (!res.error) window._sbAdminCheckCache = { uid: sbUser.id, isAdmin: !!(res.data && res.data.user_id), ts: Date.now() };
+          return res;
+        }) )
       .then(function(res){
         const isRealAdmin = !!(res && res.data);
 
@@ -3679,7 +3682,7 @@ function setView(v,btn){
   if(v==='pecas')       { renderPecasView(); }
   if(v==='solicitacoes'){ _initSolicitacoesFilters(); renderSolicitacoesDoDia(); }
   if(v==='garantia')    { _garantiaFilter=''; resetStabs('garantia-tabs',0); setGarantiaSubTab('registro'); renderGarantiaView(); }
-  if(v==='maquinas-a') { loadMaquinasAEquip().then(renderMaquinasAView).catch(()=>renderMaquinasAView()); }
+  if(v==='maquinas-a') { loadMaquinasAEquip(true).then(renderMaquinasAView).catch(()=>renderMaquinasAView()); }
   if(v==='perdidas')   { renderPerdidasView(); }
   if(v==='relatorios'){ relFilter=''; resetStabs('rel-tabs',0); hideRelRefreshBadge();
     // Inicializa filtro global e local com hoje e reseta cache
@@ -6658,7 +6661,11 @@ async function fetchDashboardSaudeEquipe(force) {
   if (force !== true && (Date.now() - _lastDashSaudeFetchTs < 60000)) return; // evita chamadas duplicadas em menos de 60s
   _lastDashSaudeFetchTs = Date.now();
   try {
-    if (typeof seLoadRosterCustomsFromDb === 'function') await seLoadRosterCustomsFromDb();
+    // Customizações de postos raramente mudam; revalida no máx. a cada 15 min no loop em background
+    if (typeof seLoadRosterCustomsFromDb === 'function' && (force || !window._seRosterCustomLoadedTs || Date.now() - window._seRosterCustomLoadedTs > 900000)) {
+      await seLoadRosterCustomsFromDb();
+      window._seRosterCustomLoadedTs = Date.now();
+    }
     const todayISO = _localISODate();
     const dObj = new Date(todayISO + 'T00:00:00');
     const dateKey = dObj.toDateString().replace(/ /g,'_');
@@ -6697,7 +6704,10 @@ async function fetchDashboardSaudeEquipe(force) {
     console.warn('Erro ao buscar saude da equipe pro dashboard:', e);
   }
 }
-setInterval(fetchDashboardSaudeEquipe, 300000); // 5 min
+setInterval(() => {
+  if (typeof document !== 'undefined' && document.hidden) return;
+  fetchDashboardSaudeEquipe();
+}, 300000); // 5 min (pula se aba oculta)
 // Ao voltar para a aba do navegador, só atualiza se passaram pelo menos 3 min desde a última leitura
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && (Date.now() - _lastDashSaudeFetchTs >= 180000)) {
@@ -6941,6 +6951,7 @@ async function loadConsultaRange(){
 // ════ AGUARDANDO PEÇAS ════
 async function renderPecasView(){
   fluxolabStartLogListener();
+  if (typeof _loadBolsaoLocksSupabase === 'function') _loadBolsaoLocksSupabase();
   renderEtiquetasMovimentacao();
   const tbody = document.getElementById('pecas-body');
   const q = (document.getElementById('pecas-search').value||'').toUpperCase();
@@ -8665,6 +8676,7 @@ let _garantiaCache    = {};   // cache local { id: {...} }
 let _garantiaFilter   = '';   // filtro de status atual
 let _garantiaListener = null; // referência ao listener Supabase
 let _garantiaRtHandle = null;
+let _garantiaLoadedAt = 0;
 
 // ── Listener Supabase para garantia ─────────────────────────────────────────
 async function startGarantiaListener(){
@@ -8673,9 +8685,13 @@ async function startGarantiaListener(){
   if (!isAdminOrPcp) return;
   _garantiaListener = true;
 
-  const { data } = await _supa.from('garantia').select('*').order('id', { ascending: false }).limit(500); // OTIMIZAÇÃO LOG QUERY
-  _garantiaCache = {};
-  (data || []).forEach(r => { _garantiaCache[r.id] = r.raw || r; });
+  // Evita refazer SELECT LIMIT 500 a cada troca rápida de aba dentro da sessão (reabre só o canal)
+  if (!_garantiaLoadedAt || Date.now() - _garantiaLoadedAt > 180000) {
+    const { data } = await _supa.from('garantia').select('*').order('id', { ascending: false }).limit(500); // OTIMIZAÇÃO LOG QUERY
+    _garantiaCache = {};
+    (data || []).forEach(r => { _garantiaCache[r.id] = r.raw || r; });
+    _garantiaLoadedAt = Date.now();
+  }
   if(document.getElementById('view-garantia')?.classList.contains('active')) renderGarantiaView();
 
   _garantiaRtHandle = _rtPauseManager.register('garantia', function _openGarantiaCh() {
@@ -8962,7 +8978,10 @@ function setGarantiaSubTab(tab){
   if(tab === 'registro'  && bReg) bReg.classList.add('a-all');
   if(tab === 'devolucao' && bDev) bDev.classList.add('a-all');
 
-  if(tab === 'devolucao') renderDevolucaoView();
+  if(tab === 'devolucao') {
+    startDevolucaoListener();
+    renderDevolucaoView();
+  }
 }
 
 // ════════════════════════════════════════════
@@ -8974,6 +8993,25 @@ function setGarantiaSubTab(tab){
 
 let _devolucaoCache    = {};   // cache local { id: {...} }
 let _devolucaoListener = null; // referência ao listener Supabase
+let _devolucaoLoadedAt = 0;
+let _devolucaoLoadProm = null;
+
+async function ensureDevolucoesLoaded(){
+  if (_devolucaoLoadedAt && Date.now() - _devolucaoLoadedAt < 180000) return;
+  if (_devolucaoLoadProm) return _devolucaoLoadProm;
+  _devolucaoLoadProm = (async () => {
+    try {
+      const snap = await _db.ref('/devolucoes').once('value');
+      _devolucaoCache = (snap && snap.val()) ? snap.val() : {};
+      _devolucaoLoadedAt = Date.now();
+    } catch(e) {
+      console.warn('[Devoluções] erro ao carregar sob demanda:', e);
+    } finally {
+      _devolucaoLoadProm = null;
+    }
+  })();
+  return _devolucaoLoadProm;
+}
 
 // ── Listener Supabase ────────────────────────────────────────────────────────
 function startDevolucaoListener(){
@@ -8983,6 +9021,7 @@ function startDevolucaoListener(){
 
   _devolucaoListener = _db.ref('/devolucoes').on('value', snap => {
     _devolucaoCache = snap.val() || {};
+    _devolucaoLoadedAt = Date.now();
     const aba = document.getElementById('garview-devolucao');
     if(aba && aba.style.display !== 'none'){
       renderDevolucaoView();
@@ -9214,6 +9253,7 @@ async function confirmarRemoverDevolucao(id, nome){
 let _maquinasPerdidas = {}; // cache local { id: {...} }
 let _maquinasPerdidasListener = null;
 let _maquinasPerdidasRtHandle = null;
+let _maquinasPerdidasLoadedAt = 0;
 let _maquinaPerdidaliberandoId = null; // id da máquina sendo liberada pelo admin
 let _maquinaPerdidaliberandoUid = null; // uid do usuário que tentou iniciar
 
@@ -9221,9 +9261,12 @@ let _maquinaPerdidaliberandoUid = null; // uid do usuário que tentou iniciar
 async function startMaquinasPerdidasListener(){
   if (_maquinasPerdidasListener) return;
   _maquinasPerdidasListener = true;
-  const { data } = await _supa.from('maquinas_perdidas').select('*').order('id', { ascending: false }).limit(500); // OTIMIZAÇÃO LOG QUERY
-  _maquinasPerdidas = {};
-  (data || []).forEach(r => { _maquinasPerdidas[r.id] = r.raw || r; });
+  if (!_maquinasPerdidasLoadedAt || Date.now() - _maquinasPerdidasLoadedAt > 180000) {
+    const { data } = await _supa.from('maquinas_perdidas').select('*').order('id', { ascending: false }).limit(500); // OTIMIZAÇÃO LOG QUERY
+    _maquinasPerdidas = {};
+    (data || []).forEach(r => { _maquinasPerdidas[r.id] = r.raw || r; });
+    _maquinasPerdidasLoadedAt = Date.now();
+  }
   if(document.getElementById('view-perdidas')?.classList.contains('active')) renderPerdidasView();
 
   const isAdminOrPcp = currentUser && (currentUser.isAdmin || currentUser.sector === 'PCP' || currentUser.sector === 'DESMEMBRAMENTO' || (typeof getSectorTipo === 'function' && getSectorTipo(currentUser.sector) === 'admin'));
@@ -17028,12 +17071,62 @@ function normalizeSelbCode(code) {
 // e o resto do sistema (dashboard, cards, modais gerais) nunca lê esses dados.
 let _maquinasAEquip = {}; // { 'SELB-001': 'Impressora HP 1020', ... }
 
-async function loadMaquinasAEquip(){
+const _MAQ_A_EQUIP_LS_KEY = 'sb_maq_a_equip_v1';
+const _MAQ_A_TS_LS_KEY    = 'sb_maq_a_import_ts_v1';
+const _MAQ_A_AT_LS_KEY    = 'sb_maq_a_fetched_at_v1';
+const _MAQ_A_LOCAL_TTL_MS = 6 * 3600 * 1000;
+
+async function loadMaquinasAEquip(checkServerTs){
   try {
+    const now = Date.now();
+    // Evita refazer SELECT a cada troca de aba dentro de 5 min
+    if (!checkServerTs && window._maqAEquipLoadedAt && (now - window._maqAEquipLoadedAt < 300000)) return;
+    if (checkServerTs && window._maqAEquipCheckedAt && (now - window._maqAEquipCheckedAt < 300000)) return;
+
+    const localRaw = localStorage.getItem(_MAQ_A_EQUIP_LS_KEY);
+    const localTs  = localStorage.getItem(_MAQ_A_TS_LS_KEY);
+    const fetchedAt = Number(localStorage.getItem(_MAQ_A_AT_LS_KEY) || 0);
+
+    if (!checkServerTs && localRaw && fetchedAt && (now - fetchedAt < _MAQ_A_LOCAL_TTL_MS)) {
+      try {
+        const parsed = JSON.parse(localRaw);
+        if (parsed && typeof parsed === 'object') {
+          _maquinasAEquip = parsed;
+          window._maqAEquipLoadedAt = now;
+          if (typeof window._fluxolabEnsureModelosDatalist === 'function') window._fluxolabEnsureModelosDatalist();
+          return;
+        }
+      } catch(e) {}
+    }
+
+    let serverTs = null;
+    if (checkServerTs) {
+      try {
+        const { data: cfgRow, error: cfgErr } = await _supa.from('app_config').select('value').eq('key', 'maquinas_a_import_at').maybeSingle();
+        if (!cfgErr && cfgRow && cfgRow.value && cfgRow.value.ts) serverTs = String(cfgRow.value.ts);
+        window._maqAEquipCheckedAt = now;
+        if (localRaw && ((serverTs && localTs && serverTs === localTs) || (!serverTs && fetchedAt && (now - fetchedAt < _MAQ_A_LOCAL_TTL_MS)))) {
+          const parsed = JSON.parse(localRaw);
+          if (parsed && typeof parsed === 'object') {
+            _maquinasAEquip = parsed;
+            window._maqAEquipLoadedAt = now;
+            if (typeof window._fluxolabEnsureModelosDatalist === 'function') window._fluxolabEnsureModelosDatalist();
+            return;
+          }
+        }
+      } catch(e) {}
+    }
+
     const data = await _equipFetchAll('maquinas_a_equipamentos', 'id, nome:raw->>nome');
     const tmp = {};
     (data || []).forEach(e => { tmp[e.id] = e.nome ? e.nome : e.id; });
     _maquinasAEquip = tmp;
+    window._maqAEquipLoadedAt = now;
+    try {
+      localStorage.setItem(_MAQ_A_EQUIP_LS_KEY, JSON.stringify(tmp));
+      localStorage.setItem(_MAQ_A_AT_LS_KEY, String(now));
+      if (serverTs) localStorage.setItem(_MAQ_A_TS_LS_KEY, serverTs);
+    } catch(e) {}
     if (typeof window._fluxolabEnsureModelosDatalist === 'function') window._fluxolabEnsureModelosDatalist();
   } catch(e) {
     console.warn('[Máquina A] Erro ao carregar planilha exclusiva:', e);
@@ -17135,6 +17228,15 @@ async function importMaquinaAEquipFile(input){
     const rowsToSave = Object.entries(batch).map(([id, nome]) => ({ id, raw: { nome: String(nome) } }));
     await _supa.from('maquinas_a_equipamentos').upsert(rowsToSave);
     _maquinasAEquip = {...batch};
+    const _maqATs = Date.now();
+    window._maqAEquipLoadedAt = _maqATs;
+    window._maqAEquipCheckedAt = _maqATs;
+    try {
+      localStorage.setItem(_MAQ_A_EQUIP_LS_KEY, JSON.stringify(_maquinasAEquip));
+      localStorage.setItem(_MAQ_A_TS_LS_KEY, String(_maqATs));
+      localStorage.setItem(_MAQ_A_AT_LS_KEY, String(_maqATs));
+      await _supa.from('app_config').upsert({ key: 'maquinas_a_import_at', value: { ts: _maqATs, count } }, { onConflict: 'key' });
+    } catch(e) {}
 
     hideLoader();
     input.value = '';
@@ -17155,6 +17257,15 @@ async function limparMaquinaAEquipImport(){
     showLoader('Limpando planilha...');
     await _supa.from('maquinas_a_equipamentos').delete().neq('id', '___never___');
     _maquinasAEquip = {};
+    const _maqATsClr = Date.now();
+    window._maqAEquipLoadedAt = _maqATsClr;
+    window._maqAEquipCheckedAt = _maqATsClr;
+    try {
+      localStorage.setItem(_MAQ_A_EQUIP_LS_KEY, '{}');
+      localStorage.setItem(_MAQ_A_TS_LS_KEY, String(_maqATsClr));
+      localStorage.setItem(_MAQ_A_AT_LS_KEY, String(_maqATsClr));
+      await _supa.from('app_config').upsert({ key: 'maquinas_a_import_at', value: { ts: _maqATsClr, count: 0 } }, { onConflict: 'key' });
+    } catch(e) {}
     hideLoader();
     alert('✅ Planilha exclusiva de Máquina A removida.');
   } catch(e){
@@ -18765,7 +18876,14 @@ function scheduleCheck(){
     if(state.type==='after' && !_autoBackupDone && currentUser){
       _autoBackupDone = true;
       const dk = new Date().toDateString().replace(/ /g,'_');
-      fazerBackupSupabase(dk, 'fim-expediente').catch(()=>{});
+      const _bkpDelay = (currentUser && currentUser.isAdmin) ? 0 : (8000 + Math.floor(Math.random() * 12000));
+      setTimeout(async () => {
+        try {
+          const { data: existingBkp } = await _supa.from('backups').select('date_key').eq('date_key', dk).maybeSingle();
+          if (existingBkp) return; // outro terminal já gerou o backup de hoje
+        } catch(e) {}
+        fazerBackupSupabase(dk, 'fim-expediente').catch(()=>{});
+      }, _bkpDelay);
     }
     pauseAllRunning();
     showScheduleOverlay(state);
@@ -19368,6 +19486,7 @@ async function renderPecasSubView(){
   const q = (document.getElementById('pecas-a-search')?.value || '').toUpperCase();
   if(!tbody) return;
 
+  if (typeof _loadBolsaoLocksSupabase === 'function') _loadBolsaoLocksSupabase();
   _renderSolicitacoesPanel('pecas-a-solicitacoes-panel', q);
   tbody.innerHTML = `<tr><td colspan="10" class="empty">Carregando...</td></tr>`;
 
@@ -19459,9 +19578,12 @@ async function renderPecasSubView(){
 async function startMaquinasAListener(){
   if (_maquinasAListener) return;
   _maquinasAListener = true;
-  const { data } = await _supa.from('maquinas_a').select('*').limit(500); // AUDIT: limit adicionado para conter egress
-  _maquinasA = {};
-  (data || []).forEach(r => { _maquinasA[r.id] = r.raw || r; });
+  if (!window._maquinasALoadedAt || Date.now() - window._maquinasALoadedAt > 180000) {
+    const { data } = await _supa.from('maquinas_a').select('*').limit(500); // AUDIT: limit adicionado para conter egress
+    _maquinasA = {};
+    (data || []).forEach(r => { _maquinasA[r.id] = r.raw || r; });
+    window._maquinasALoadedAt = Date.now();
+  }
   if(document.getElementById('view-maquinas-a')?.classList.contains('active')){
     const subMaAtivo = document.getElementById('subview-maquinas-a').style.display !== 'none';
     if(subMaAtivo) renderMaquinasAView();
@@ -20404,7 +20526,6 @@ const ALERT_SECTORS = new Set(['COMPLEXA','MONTAGEM','LIMPEZA']);
       _globalListenersStarted = true;
       startAlertsListener();
       startSolicitacoesPecasListener();
-      startDevolucaoListener();
     }
     
     // Qualidade também é carregada sob demanda ao abrir sua aba.
@@ -20425,9 +20546,19 @@ const ALERT_SECTORS = new Set(['COMPLEXA','MONTAGEM','LIMPEZA']);
     _garantiaCache = {};
     _devolucaoCache = {};
     _garantiaListener = null;
+    _garantiaLoadedAt = 0;
+    _devolucaoListener = null;
+    _devolucaoLoadedAt = 0;
     _maquinasPerdidasListener = null;
+    _maquinasPerdidasLoadedAt = 0;
     _maquinasAListener = null;
+    window._maquinasALoadedAt = 0;
     window._qualListenerStarted = false;
+    window._qualLastLoadedAt = 0;
+    window._sbAdminCheckCache = null;
+    window._seRosterCustomLoadedTs = 0;
+    if (typeof _bolsaoLocksLoaded !== 'undefined') _bolsaoLocksLoaded = false;
+    if (typeof _bolsaoRealtimeChannel !== 'undefined') _bolsaoRealtimeChannel = null;
     
     // Desconecta e remove todos os canais do Supabase Realtime
     if (typeof _supa !== 'undefined' && typeof _supa.removeAllChannels === 'function') {
@@ -20834,6 +20965,7 @@ async function _buscarPecasEntreguesSelb(selb){
     if(!isTempDup) byId.set(id, { ...p, id, selb: selbNorm });
   });
 
+  if (typeof ensureDevolucoesLoaded === 'function') await ensureDevolucoesLoaded();
   const devCacheVals = Object.values(typeof _devolucaoCache !== 'undefined' && _devolucaoCache ? _devolucaoCache : {});
   return [...byId.values()]
     .filter(it => {
@@ -21239,7 +21371,14 @@ async function _initQualListener(){
     if(libPanel && libPanel.style.display !== 'none' && typeof _qualRenderLiberadasList === 'function') _qualRenderLiberadasList();
   }
   window._qualLiberadas = window._qualLiberadas || {};
-  await Promise.all([_reloadQualReg(), _reloadQualLib()]);
+  const _qualCacheFresh = window._qualLastLoadedAt && (Date.now() - window._qualLastLoadedAt < 180000);
+  if (!_qualCacheFresh) {
+    await Promise.all([_reloadQualReg(), _reloadQualLib()]);
+    window._qualLastLoadedAt = Date.now();
+  } else {
+    const view = document.getElementById('view-qualidade') || document.getElementById('view-gaiola-lab');
+    if (view && view.classList.contains('active')) renderQualRegistros();
+  }
   if(typeof updateSummary === 'function') updateSummary();
   window._reloadQualReg = _reloadQualReg;
   window._reloadQualLib = _reloadQualLib;
@@ -27760,9 +27899,15 @@ const FLUXOLAB_ORDEM_PADRAO = [
 // Usado como fallback quando não há escolha explícita do usuário (ver fluxolabOpcoesDestino).
 // Retorna null se o SELB é removido do FluxoLAB.
 // Retorna '__MANTER__' se o SELB deve permanecer no bolsão atual (sem mover).
-function _fluxolabIsLinha6Ou7(u){
+function _fluxolabLinha6Ou7Key(u){
   const l = String((u && u.linha) || '').trim().toUpperCase();
-  return l === 'LINHA_6' || l === 'LINHA_7' || l === 'LINHA 6' || l === 'LINHA 7' || l === '6' || l === '7';
+  if (l === 'LINHA_6' || l === 'LINHA 6' || l === '6') return 'LINHA_6';
+  if (l === 'LINHA_7' || l === 'LINHA 7' || l === '7') return 'LINHA_7';
+  return null;
+}
+
+function _fluxolabIsLinha6Ou7(u){
+  return !!_fluxolabLinha6Ou7Key(u);
 }
 
 function _fluxolabDestinoFinal(sector, res, u){
@@ -27778,7 +27923,8 @@ function _fluxolabDestinoFinal(sector, res, u){
     const usr = u
       || (typeof actionUid !== 'undefined' && actionUid && typeof users !== 'undefined' ? users.find(x => x.id === actionUid) : null)
       || (typeof currentUser !== 'undefined' ? currentUser : null);
-    if(_fluxolabIsLinha6Ou7(usr)) return 'GAIOLA_LAB';
+    const linha67 = _fluxolabLinha6Ou7Key(usr);
+    if(linha67) return linha67;
     return 'QUALIDADE';
   }
   if(sector === 'COMPLEXA')   return 'QUALIDADE';
@@ -27995,15 +28141,32 @@ function fluxolabStartListener() {
       if (_sig !== window._fluxolabLastSig || _forced) {
         window._fluxolabLastSig = _sig;
         window._fluxolabLastRenderTs = _now;
-        _fluxolabRenderGrid();
+        if (_fluxolabActiveTab === 'bolsoes') {
+          window._fluxolabBolsoesDirty = false;
+          _fluxolabRenderGrid();
+        } else {
+          window._fluxolabBolsoesDirty = true;
+        }
         _fluxolabUpdateTimestamp();
         if (_fluxolabActiveTab === 'checklists') {
           try { fluxolabRenderChecklistsImported(); } catch(e) {}
+        } else if (_fluxolabActiveTab === 'modelos') {
+          try { fluxolabRenderModelos(); } catch(e) {}
+        } else if (_fluxolabActiveTab === 'pendencias' || _fluxolabActiveTab === 'complexas') {
+          try { if (typeof window.pendRefreshBolsoesLive === 'function') window.pendRefreshBolsoesLive(); } catch(e) {}
+        } else if (_fluxolabActiveTab === 'planejamento') {
+          try { if (typeof window.planRefreshBolsoesLive === 'function') window.planRefreshBolsoesLive(); } catch(e) {}
         }
       } else {
         _fluxolabUpdateTimestamp();
       }
     }
+    try {
+      const pvM = document.getElementById('pv-modal');
+      if (pvM && pvM.style.display === 'flex' && typeof window._pvRenderModalTable === 'function') window._pvRenderModalTable();
+      const pvcM = document.getElementById('pvc-modal');
+      if (pvcM && pvcM.style.display === 'flex' && typeof window._pvcRenderModalTable === 'function') window._pvcRenderModalTable();
+    } catch(e) {}
     if (_fmovQueue.length) _fmovRefreshChips();
   }, err => console.warn('[FluxoLAB] listener error:', err));
 }
@@ -28036,11 +28199,15 @@ function renderFluxoLAB() {
   // Inicia listener do log em background para que o badge funcione imediatamente
   // e entradas não se percam por push assíncrono antes de abrir o painel
   fluxolabStartLogListener();
-  try { fluxolabStartLiberadosListener(); } catch(e) { console.warn('[FluxoLAB] Liberados listener falhou:', e); }
-  if (typeof _loadBolsaoLocksSupabase === 'function') {
-    _loadBolsaoLocksSupabase();
+  if (_fluxolabActiveTab === 'bolsoes') {
+    window._fluxolabBolsoesDirty = false;
+    _fluxolabRenderGrid();
+  } else {
+    window._fluxolabBolsoesDirty = true;
+    if (_fluxolabActiveTab === 'liberados') {
+      try { fluxolabStartLiberadosListener(); } catch(e) { console.warn('[FluxoLAB] Liberados listener falhou:', e); }
+    }
   }
-  _fluxolabRenderGrid();
   _fluxolabUpdateTimestamp();
   _fmovPopulateSelbList();
   _fmovBuildDestList();
@@ -28696,9 +28863,13 @@ function _fluxolabRenderGrid() {
       const _urgBg = _urgCor === 'laranja' ? 'rgba(234,179,8,.15)' : 'rgba(239,68,68,.12)';
       const _urgBd = _urgCor === 'laranja' ? 'rgba(234,179,8,.75)' : 'rgba(239,68,68,.75)';
       const _baseBg = _urgQ ? _urgBg : chipBg;
+      const _isLinha67Ok = (b.key === 'LINHA_6' || b.key === 'LINHA_7') && !!(v && (v.aprovadoOk || v.resultado === 'ok'));
+      const _okChipBadge = _isLinha67Ok
+        ? '<span title="Aprovado na Montagem (' + b.label + ')" style="margin-left:5px;background:rgba(34,197,94,0.20);color:#4ade80;border:1px solid rgba(34,197,94,0.60);font-size:10px;font-weight:900;padding:1px 6px;border-radius:8px;vertical-align:middle;white-space:nowrap">OK</span>'
+        : '';
       return '<div style="position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;background:' + _baseBg + ';border:1px solid ' + (_urgQ ? _urgBd : chipBd) + ';border-radius:8px;padding:6px 10px;transition:background .15s,opacity .15s;opacity:' + chipOp + '" onmouseover="this.style.background=\'var(--bg4)\'" onmouseout="this.style.background=\'' + _baseBg + '\'">'
         + '<div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">'
-          + '<span style="font-family:var(--mono);font-size:13px;font-weight:700;color:#ffffff;white-space:nowrap">' + selbCode + warnBadge + starBadge + '</span>'
+          + '<span style="font-family:var(--mono);font-size:13px;font-weight:700;color:#ffffff;white-space:nowrap">' + selbCode + warnBadge + starBadge + _okChipBadge + '</span>'
           + '<div style="min-width:0;flex:1">'
             + (v.userName ? '<div style="font-size:10px;color:var(--muted);white-space:normal;word-break:break-word;line-height:1.25">' + v.userName + (v.movidoPor && v.movidoPor !== v.userName ? ' · mov. por ' + v.movidoPor : '') + '</div>' : '')
             + (modeloSelb ? '<div title="Modelo do equipamento" style="font-size:10px;font-weight:600;color:#ffffff;white-space:normal;word-break:break-word;line-height:1.25;margin-top:2px">📦 ' + modeloSelb + '</div>' : '')
@@ -29192,7 +29363,8 @@ async function fluxolabFinalizarSelb(selbCode, sector, res, destinoOverride, det
       });
       return;
     }
-    await fluxolabMoveSelbAtomic(selbCode, dest, {
+    const _isLinha67Aprovado = !destinoOverride && res === 'ok' && (dest === 'LINHA_6' || dest === 'LINHA_7');
+    const _moveRec = {
       selb:        selbCode,
       uid:         (usrFin && usrFin.id) || (currentUser ? currentUser.id : ''),
       userName:    (usrFin && usrFin.name) || (currentUser ? currentUser.name : ''),
@@ -29201,7 +29373,9 @@ async function fluxolabFinalizarSelb(selbCode, sector, res, destinoOverride, det
       ts:          Date.now(),
       origem:      sector || '',
       resultado:   res || '',
-    });
+    };
+    if (_isLinha67Aprovado) _moveRec.aprovadoOk = true;
+    await fluxolabMoveSelbAtomic(selbCode, dest, _moveRec);
     _fluxolabLogEntry(selbCode, bolsaoAtual || sector, dest, equipNome, {
       tipo: 'finalizar', setor: sector, resultado: res,
       destinoEscolhido: destinoOverride || '', automatico: !destinoOverride,
@@ -30065,11 +30239,18 @@ function fluxolabSwitchTab(tab) {
   setBtn(btnPendencias, tab === 'pendencias');
   setBtn(btnComplexas,  tab === 'complexas');
 
-  // Ao trocar de subaba, força o próximo poll a recalcular sem repintar tudo agora
+  // Ao trocar de subaba, só repinta os bolsões se houver mudança pendente
+  if (tab === 'bolsoes' && window._fluxolabBolsoesDirty) {
+    window._fluxolabBolsoesDirty = false;
+    _fluxolabRenderGrid();
+  }
   if (tab === 'modelos')    fluxolabRenderModelos();
   if (tab === 'checklists') fluxolabRenderChecklistsImported();
   if (tab === 'caindo')     fluxolabRenderCaindoHoje();
-  if (tab === 'liberados')  fluxolabRenderLiberadosHoje();
+  if (tab === 'liberados') {
+    try { fluxolabStartLiberadosListener(); } catch(e) { console.warn('[FluxoLAB] Liberados listener falhou:', e); }
+    fluxolabRenderLiberadosHoje();
+  }
     if (tab === 'planejamento') {
       if (typeof fluxolabLoadPlanejamento === 'function' && (typeof _fluxolabPlanLoaded === 'undefined' || !_fluxolabPlanLoaded)) {
         fluxolabLoadPlanejamento().catch(e => console.warn('[Planejamento] carga:', e));
@@ -30789,6 +30970,7 @@ function fluxolabRenderModelos() {
     const _detRows = (_detInfo && _detInfo.rows) ? _detInfo.rows : [];
     const _kTipoDet = (_detInfo && _detInfo.keys) ? _detInfo.keys.tipo : null;
     let _urgBadge = _fluxolabRowsBadgesHtml(_detRows, _kTipoDet);
+    const _okBadge = (typeof _fluxolabBadgeOk === 'function') ? _fluxolabBadgeOk(modelo) : '';
     let rowBgFinal = rowBg;
     let rowInset = '';
 
@@ -30809,7 +30991,7 @@ function fluxolabRenderModelos() {
       <td style="padding:7px 12px;border-bottom:1px solid var(--border);min-width:240px">
         <div style="display:flex;align-items:center;gap:8px">
           ${hasDet ? `<span class="fxmod-arr" style="color:var(--muted);font-size:11px;transition:transform .2s;flex-shrink:0;${isOpen ? 'transform:rotate(180deg)' : ''}">▾</span>` : `<span style="width:11px;flex-shrink:0"></span>`}
-          <div style="font-size:12.5px;font-weight:600;color:var(--text);line-height:1.25;word-break:break-word;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span>${modelo}</span>${_urgBadge}${_foraBadge}</div>
+          <div style="font-size:12.5px;font-weight:600;color:var(--text);line-height:1.25;word-break:break-word;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span>${modelo}</span>${_urgBadge}${_okBadge}${_foraBadge}</div>
         </div>
       </td>
       <td style="padding:6px 5px;text-align:center;border-bottom:1px solid var(--border);border-left:1px solid rgba(255,255,255,.03)">
@@ -31243,9 +31425,10 @@ async function _fluxolabLoadChecklistsCached(force = false) {
       if (localRaw && localTs) {
         const { data: cfg } = await _supa.from('app_config').select('value').eq('key', 'checklists_import_at').maybeSingle();
         const serverTs = cfg && cfg.value && cfg.value.ts ? String(cfg.value.ts) : null;
+        const serverCount = cfg && cfg.value && typeof cfg.value.count === 'number' ? cfg.value.count : null;
         if (!serverTs || serverTs === String(localTs)) {
           const parsed = JSON.parse(localRaw);
-          if (parsed && Array.isArray(parsed.rows)) {
+          if (parsed && Array.isArray(parsed.rows) && (serverCount === null || parsed.rows.length === serverCount)) {
             _fluxolabChecklistsImported = parsed.rows;
             window._fluxolabImportedAt  = parsed.importedAt || null;
             _fluxolabApplyChecklistsLoaded();
@@ -32689,6 +32872,50 @@ function _fluxolabModeloUrgBadgesHtml(modeloTexto, size){
   return size === 'xs' ? st.badgesHtmlXs : st.badgesHtml;
 }
 
+function _fluxolabGetLinha67OkMap() {
+  if (typeof _fluxolabData === 'undefined' || !_fluxolabData || typeof _fluxolabData !== 'object') return null;
+  const l6 = _fluxolabData.LINHA_6 || {};
+  const l7 = _fluxolabData.LINHA_7 || {};
+  const eqLen = (typeof equipamentos !== 'undefined' && equipamentos) ? Object.keys(equipamentos).length : 0;
+  const sig = eqLen + '|' + Object.keys(l6).length + '|' + Object.keys(l7).length + '|' +
+    Object.entries(l6).map(([k, v]) => k + ':' + (v && (v.aprovadoOk || v.resultado === 'ok') ? 1 : 0) + ':' + ((v && v.ts) || 0)).join(',') + '|' +
+    Object.entries(l7).map(([k, v]) => k + ':' + (v && (v.aprovadoOk || v.resultado === 'ok') ? 1 : 0) + ':' + ((v && v.ts) || 0)).join(',');
+  if (window._fluxolabOkIdxCache && window._fluxolabOkIdxSig === sig) return window._fluxolabOkIdxCache;
+
+  const byModel = new Map();
+  [['LINHA_6', 'Linha 6', l6], ['LINHA_7', 'Linha 7', l7]].forEach(([bKey, bLabel, items]) => {
+    if (!items || typeof items !== 'object') return;
+    Object.entries(items).forEach(([k, v]) => {
+      if (!v || !(v.aprovadoOk || v.resultado === 'ok')) return;
+      const code = String(v.selb || k || '').trim().toUpperCase();
+      const eqStored = v.equipamento && v.equipamento !== 'DESCONHECIDO' ? v.equipamento : '';
+      const modelo = eqStored || (typeof getEquipName === 'function' ? getEquipName(code) : '') || '';
+      const normM = _fluxolabNormModel(modelo);
+      if (!normM) return;
+      let entry = byModel.get(normM);
+      if (!entry) { entry = { count: 0, linhas: [], selbs: [] }; byModel.set(normM, entry); }
+      entry.count++;
+      if (!entry.linhas.includes(bLabel)) entry.linhas.push(bLabel);
+      if (code) entry.selbs.push(code + ' (' + bLabel + ')');
+    });
+  });
+  window._fluxolabOkIdxSig = sig;
+  window._fluxolabOkIdxCache = byModel;
+  return byModel;
+}
+
+function _fluxolabBadgeOk(modeloTexto, size) {
+  const normM = _fluxolabNormModel(modeloTexto);
+  if (!normM) return '';
+  const map = _fluxolabGetLinha67OkMap();
+  const info = map ? map.get(normM) : null;
+  if (!info || !info.count) return '';
+  const title = 'Aprovado na ' + info.linhas.join(' e ') + (info.selbs.length ? ': ' + info.selbs.join(', ') : '');
+  return _fluxolabBadgeSm('OK', info.count, 'rgba(34,197,94,0.20)', '#4ade80', 'rgba(34,197,94,0.60)', title, size);
+}
+window._fluxolabModeloOkBadgeHtml = _fluxolabBadgeOk;
+window._fluxolabGetLinha67OkMap = _fluxolabGetLinha67OkMap;
+
 function _fluxolabModeloUrgenteCor(modeloTexto){
   const st = _fluxolabResolveModelEntry(modeloTexto);
   return st ? st.urgCor : 'red';
@@ -32914,7 +33141,8 @@ async function fluxolabConsumirChecklistPorModelo(modeloTexto, meta){
     if (idx >= 0) _fluxolabChecklistsImported.splice(idx, 1);
     try {
       localStorage.setItem(_CL_CACHE_KEY, JSON.stringify({ importedAt: window._fluxolabImportedAt, rows: _fluxolabChecklistsImported }));
-      _supa.from('app_config').upsert({ key: 'checklists_import_at', value: { ts: Date.now(), count: _fluxolabChecklistsImported.length } }, { onConflict: 'key' }).catch(()=>{});
+      const _clKeepTs = (window._fluxolabImportedAt && window._fluxolabImportedAt.ts) ? window._fluxolabImportedAt.ts : (Number(localStorage.getItem(_CL_CACHE_TS_KEY) || 0) || Date.now());
+      _supa.from('app_config').upsert({ key: 'checklists_import_at', value: { ts: _clKeepTs, count: _fluxolabChecklistsImported.length } }, { onConflict: 'key' }).catch(()=>{});
     } catch(e) {}
 
     // Registra o evento para o relatório "Checklists liberados no dia"
@@ -32972,7 +33200,8 @@ async function fluxolabRemoverPedidoDaLista(numeroPedido) {
 
   try {
     localStorage.setItem(_CL_CACHE_KEY, JSON.stringify({ importedAt: window._fluxolabImportedAt, rows: _fluxolabChecklistsImported }));
-    _supa.from('app_config').upsert({ key: 'checklists_import_at', value: { ts: Date.now(), count: _fluxolabChecklistsImported.length } }, { onConflict: 'key' }).catch(()=>{});
+    const _clKeepTs = (window._fluxolabImportedAt && window._fluxolabImportedAt.ts) ? window._fluxolabImportedAt.ts : (Number(localStorage.getItem(_CL_CACHE_TS_KEY) || 0) || Date.now());
+    _supa.from('app_config').upsert({ key: 'checklists_import_at', value: { ts: _clKeepTs, count: _fluxolabChecklistsImported.length } }, { onConflict: 'key' }).catch(()=>{});
   } catch(e) {}
   _fluxolabReconcileCaindoHoje(true);
   try { fluxolabRenderChecklistsImported(); } catch(e) {}
@@ -33040,7 +33269,8 @@ async function fluxolabVerificarPedidosRegistrados(btn) {
 
   try {
     localStorage.setItem(_CL_CACHE_KEY, JSON.stringify({ importedAt: window._fluxolabImportedAt, rows: _fluxolabChecklistsImported }));
-    _supa.from('app_config').upsert({ key: 'checklists_import_at', value: { ts: Date.now(), count: _fluxolabChecklistsImported.length } }, { onConflict: 'key' }).catch(()=>{});
+    const _clKeepTs = (window._fluxolabImportedAt && window._fluxolabImportedAt.ts) ? window._fluxolabImportedAt.ts : (Number(localStorage.getItem(_CL_CACHE_TS_KEY) || 0) || Date.now());
+    _supa.from('app_config').upsert({ key: 'checklists_import_at', value: { ts: _clKeepTs, count: _fluxolabChecklistsImported.length } }, { onConflict: 'key' }).catch(()=>{});
   } catch(e) {}
   try { fluxolabRenderChecklistsImported(); } catch(e) {}
   try { if (typeof fluxolabRenderModelos === 'function') fluxolabRenderModelos(); } catch(e) {}
@@ -34173,22 +34403,26 @@ window._saveBolsaoLocks = function(){
 
 // ── Carrega locks do Supabase no boot ──────────────────────────────────────
 var _bolsaoRealtimeChannel = null;
+var _bolsaoLocksLoaded = false;
 window._loadBolsaoLocksSupabase = function(){
   if(typeof _supa === 'undefined') return;
-  _supa.from('fluxolab_state').select('data').eq('key','bolsao_locks_v2').maybeSingle()
-    .then(function(res){
-      if(res && res.data && res.data.data && typeof res.data.data === 'object'){
-        // Mescla: Supabase é fonte de verdade — sobrescreve o localStorage
-        window._bolsaoLocks = res.data.data;
-        try { localStorage.setItem('_bolsaoLocks_v1', JSON.stringify(window._bolsaoLocks)); } catch(e){}
-        // Re-renderiza se a tela de peças estiver ativa
-        if(document.getElementById('view-pecas')?.classList.contains('active'))
-          window._renderSolicitacoesPanel('pecas-solicitacoes-panel','');
-        if(document.getElementById('subview-pecas-a')?.style.display !== 'none')
-          window._renderSolicitacoesPanel('pecas-a-solicitacoes-panel','');
-      }
-    })
-    .catch(function(e){ console.warn('[Bolsões] Erro ao carregar locks do Supabase:', e); });
+  if(!_bolsaoLocksLoaded){
+    _bolsaoLocksLoaded = true;
+    _supa.from('fluxolab_state').select('data').eq('key','bolsao_locks_v2').maybeSingle()
+      .then(function(res){
+        if(res && res.data && res.data.data && typeof res.data.data === 'object'){
+          // Mescla: Supabase é fonte de verdade — sobrescreve o localStorage
+          window._bolsaoLocks = res.data.data;
+          try { localStorage.setItem('_bolsaoLocks_v1', JSON.stringify(window._bolsaoLocks)); } catch(e){}
+          // Re-renderiza se a tela de peças estiver ativa
+          if(document.getElementById('view-pecas')?.classList.contains('active'))
+            window._renderSolicitacoesPanel('pecas-solicitacoes-panel','');
+          if(document.getElementById('subview-pecas-a')?.style.display !== 'none')
+            window._renderSolicitacoesPanel('pecas-a-solicitacoes-panel','');
+        }
+      })
+      .catch(function(e){ _bolsaoLocksLoaded = false; console.warn('[Bolsões] Erro ao carregar locks do Supabase:', e); });
+  }
 
   // Canal Realtime: sincroniza quando outro usuário arrastar um card.
   // OTIMIZAÇÃO: 'bolsao_locks_sync' escutava a MESMA tabela (fluxolab_state,

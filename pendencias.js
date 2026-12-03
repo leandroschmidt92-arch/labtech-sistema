@@ -2468,6 +2468,9 @@ function fluxolabRenderPendTable(title, tableName, titleColor, themeColor) {
     const urgBadgeHtml = (row.modelo && typeof _fluxolabModeloUrgBadgesHtml === 'function')
       ? _fluxolabModeloUrgBadgesHtml(row.modelo)
       : ((urgQtd && typeof _fluxolabUrgBadge === 'function') ? _fluxolabUrgBadge(urgQtd, null, urgCor) : '');
+    const okBadgeHtml = (row.modelo && typeof window._fluxolabModeloOkBadgeHtml === 'function')
+      ? window._fluxolabModeloOkBadgeHtml(row.modelo)
+      : '';
 
     const isVirtual = !!disp.virtual;
     const isDetailed = listaDetalhada && disp.chkIdx != null;
@@ -2519,7 +2522,7 @@ function fluxolabRenderPendTable(title, tableName, titleColor, themeColor) {
                   onchange="fluxolabUpdateRowElemPend(this, '${tableName}', 'modelo')"
                   style="flex:1;min-width:0;height:100%;min-height:36px;border:none;background:transparent;text-align:left;font-weight:800;outline:none;font-family:var(--font);font-size:15px;color:#ffffff;padding:0" />
            <span id="pnd-${tableName}-r${idx}-expand-wrap" style="display:inline-flex;align-items:center">${canExpand ? pendExpandBtnHtml(tableName, idx, statsChk.count, isFilled, isExpanded, themeColor) : ''}</span>
-           <span id="pnd-${tableName}-r${idx}-badge" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">${pendBadgeHtml(statsChk.count, isFilled, row.modelo)}${urgBadgeHtml}</span>
+           <span id="pnd-${tableName}-r${idx}-badge" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">${pendBadgeHtml(statsChk.count, isFilled, row.modelo)}${urgBadgeHtml}${okBadgeHtml}</span>
            <span class="active-users-badge" id="pnd-${tableName}-r${idx}-active-users" data-modelo="${row.modelo || ''}" style="display:flex;align-items:center"></span>
          </div>`;
 
@@ -2739,5 +2742,44 @@ function fluxolabRenderPendencias() {
   if (typeof updateActiveUsersInTables === 'function') updateActiveUsersInTables();
   if (typeof fluxolabSyncStickyTheads === 'function') fluxolabSyncStickyTheads();
 }
+
+function pendRefreshBolsoesLive() {
+  if (typeof _fluxolabPendLoaded === 'undefined' || !_fluxolabPendLoaded || typeof _fluxolabPendenciasState === 'undefined') return;
+  const isComplexasTab = (typeof _fluxolabActiveTab !== 'undefined' && _fluxolabActiveTab === 'complexas');
+  const tableName = isComplexasTab ? 'complexas' : 'mistas';
+  const rows = _fluxolabPendenciasState[tableName] || [];
+  const labTooltipHdr = (typeof window.FLUXOLAB_LAB_TOOLTIP_HEADER === 'string') ? window.FLUXOLAB_LAB_TOOLTIP_HEADER : '';
+  rows.forEach((row, idx) => {
+    const isFilled = !!(row && row.modelo);
+    const badgeEl = document.getElementById(`pnd-${tableName}-r${idx}-badge`);
+    if (badgeEl) {
+      const statsChk = isFilled ? fluxolabPlanGetChecklistStats(row.modelo) : { count: 0, media: 0 };
+      const urgQtd = (isFilled && typeof _fluxolabModeloUrgenteQtd === 'function') ? _fluxolabModeloUrgenteQtd(row.modelo) : 0;
+      const urgCor = (urgQtd && isFilled && typeof _fluxolabModeloUrgenteCor === 'function') ? _fluxolabModeloUrgenteCor(row.modelo) : (urgQtd ? 'red' : '');
+      const urgBadgeHtml = (isFilled && typeof _fluxolabModeloUrgBadgesHtml === 'function')
+        ? _fluxolabModeloUrgBadgesHtml(row.modelo)
+        : ((urgQtd && typeof _fluxolabUrgBadge === 'function') ? _fluxolabUrgBadge(urgQtd, null, urgCor) : '');
+      const okBadgeHtml = (isFilled && typeof window._fluxolabModeloOkBadgeHtml === 'function')
+        ? window._fluxolabModeloOkBadgeHtml(row.modelo)
+        : '';
+      badgeEl.innerHTML = pendBadgeHtml(statsChk.count, isFilled, row.modelo) + urgBadgeHtml + okBadgeHtml;
+    }
+    const tr = (badgeEl && badgeEl.closest) ? badgeEl.closest('tr') : null;
+    if (tr && tr.dataset.pndVirtual === '1') return;
+    const statsBol = isFilled ? fluxolabPlanGetBolsaoStats(row.modelo) : { doca: 0, lab: 0 };
+    const docaEl = document.getElementById(`pnd-${tableName}-r${idx}-doca`);
+    if (docaEl) docaEl.textContent = isFilled ? (statsBol.doca || '-') : '';
+    const labEl = document.getElementById(`pnd-${tableName}-r${idx}-lab`);
+    if (labEl) {
+      labEl.textContent = isFilled ? (statsBol.lab || '-') : '';
+      labEl.title = (isFilled && typeof fluxolabPlanGetLabTooltip === 'function') ? fluxolabPlanGetLabTooltip(row.modelo) : labTooltipHdr;
+    }
+    const bolEl = document.getElementById(`pnd-${tableName}-r${idx}-bolsao`);
+    if (bolEl) bolEl.innerHTML = isFilled ? pendBolsaoLocaisHtml(row.modelo) : '';
+  });
+  pendUpdateHeaderTotals(tableName);
+  if (typeof updateActiveUsersInTables === 'function') updateActiveUsersInTables();
+}
+window.pendRefreshBolsoesLive = pendRefreshBolsoesLive;
 // OTIMIZAÇÃO EGRESS/REALTIME: Pendências carrega sob demanda ao abrir a aba ou o modal flutuante.
 
