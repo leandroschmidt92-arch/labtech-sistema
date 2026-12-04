@@ -3,7 +3,7 @@
 // Mesmo padrão da aba "Planejamento do Dia", em namespace próprio
 // para não conflitar com _fluxolabPlanejamentoState.
 // ════════════════════════════════════════════════════════════════
-var _fluxolabPendenciasState = typeof _fluxolabPendenciasState !== 'undefined' ? _fluxolabPendenciasState : { mistas: [], complexas: [] };
+var _fluxolabPendenciasState = typeof _fluxolabPendenciasState !== 'undefined' ? _fluxolabPendenciasState : { mistas: [], complexas: [], termicas: [] };
 var _fluxolabPendLoaded = typeof _fluxolabPendLoaded !== 'undefined' ? _fluxolabPendLoaded : false;
 var _pendSyncChannel = typeof _pendSyncChannel !== 'undefined' ? _pendSyncChannel : null;
 
@@ -12,15 +12,15 @@ var _pendSyncChannel = typeof _pendSyncChannel !== 'undefined' ? _pendSyncChanne
   try {
     const saved = JSON.parse(localStorage.getItem('fluxolabPendSortState') || '{}');
     if (typeof _pendMediaSortDir === 'undefined')
-      _pendMediaSortDir  = { mistas: saved.mistas?.mediaDir  || null, complexas: saved.complexas?.mediaDir  || null };
+      _pendMediaSortDir  = { mistas: saved.mistas?.mediaDir  || null, complexas: saved.complexas?.mediaDir  || null, termicas: saved.termicas?.mediaDir  || null };
     if (typeof _pendAbertoSortDir === 'undefined')
-      _pendAbertoSortDir = { mistas: saved.mistas?.abertoDir || null, complexas: saved.complexas?.abertoDir || null };
+      _pendAbertoSortDir = { mistas: saved.mistas?.abertoDir || null, complexas: saved.complexas?.abertoDir || null, termicas: saved.termicas?.abertoDir || null };
     if (typeof _pendActiveSortCol === 'undefined')
-      _pendActiveSortCol = { mistas: saved.mistas?.activeCol || null, complexas: saved.complexas?.activeCol || null };
+      _pendActiveSortCol = { mistas: saved.mistas?.activeCol || null, complexas: saved.complexas?.activeCol || null, termicas: saved.termicas?.activeCol || null };
   } catch(e) {
-    if (typeof _pendMediaSortDir  === 'undefined') _pendMediaSortDir  = { mistas: null, complexas: null };
-    if (typeof _pendAbertoSortDir === 'undefined') _pendAbertoSortDir = { mistas: null, complexas: null };
-    if (typeof _pendActiveSortCol === 'undefined') _pendActiveSortCol = { mistas: null, complexas: null };
+    if (typeof _pendMediaSortDir  === 'undefined') _pendMediaSortDir  = { mistas: null, complexas: null, termicas: null };
+    if (typeof _pendAbertoSortDir === 'undefined') _pendAbertoSortDir = { mistas: null, complexas: null, termicas: null };
+    if (typeof _pendActiveSortCol === 'undefined') _pendActiveSortCol = { mistas: null, complexas: null, termicas: null };
   }
 })();
 
@@ -29,7 +29,7 @@ var _pendViewStateSaveTimer = typeof _pendViewStateSaveTimer !== 'undefined' ? _
 var _pendViewStateSyncRegistered = typeof _pendViewStateSyncRegistered !== 'undefined' ? _pendViewStateSyncRegistered : false;
 
 // Mínimo de linhas: a tabela agora cresce e ENCOLHE conforme os registros.
-const PEND_ROW_MIN = { mistas: 1, complexas: 1 };
+const PEND_ROW_MIN = { mistas: 1, complexas: 1, termicas: 1 };
 const PEND_FIELDS = ['modelo', 'chk_manual', 'qtd_wms', 'sugestao', 'obs', 'pecas'];
 
 function pendEmptyRow() {
@@ -832,6 +832,11 @@ function pendGetViewState() {
         mediaDir:  _pendMediaSortDir.complexas  || null,
         abertoDir: _pendAbertoSortDir.complexas  || null,
       },
+      termicas: {
+        activeCol: _pendActiveSortCol.termicas || null,
+        mediaDir:  _pendMediaSortDir.termicas  || null,
+        abertoDir: _pendAbertoSortDir.termicas  || null,
+      },
     },
   };
 }
@@ -918,7 +923,7 @@ function pendApplyViewState(state, opts) {
   }
 
   if (changed && !(opts && opts.silent)) {
-    if (typeof _fluxolabActiveTab !== 'undefined' && (_fluxolabActiveTab === 'pendencias' || _fluxolabActiveTab === 'complexas')) {
+    if (typeof _fluxolabActiveTab !== 'undefined' && (_fluxolabActiveTab === 'pendencias' || _fluxolabActiveTab === 'complexas' || _fluxolabActiveTab === 'termicas')) {
       fluxolabRenderPendencias();
     }
     // Sempre re-renderiza o modal do operador se estiver visível
@@ -1012,6 +1017,58 @@ function pendResortAllTables() {
   }
 }
 window.pendResortAllTables = pendResortAllTables;
+// ── Térmicas: todo checklist importado cujo modelo (Descrição Equipamento) contém
+// "térmica" cai automaticamente na tabela Térmicas (um registro por modelo). ──
+function pendCollectTermicasModelos() {
+  const out = new Map(); // modelo normalizado -> texto original
+  try {
+    if (!Array.isArray(_fluxolabChecklistsImported) || !_fluxolabChecklistsImported.length) return out;
+    if (typeof _fluxolabFindKey !== 'function' || typeof _fluxolabNormModel !== 'function') return out;
+    const sample = _fluxolabChecklistsImported[0];
+    const k = _fluxolabFindKey(sample, 'Descrição Equipamento') || _fluxolabFindKey(sample, 'Descricao Equipamento');
+    if (!k) return out;
+    _fluxolabChecklistsImported.forEach(r => {
+      const raw = String((r && r[k]) || '').trim();
+      if (!raw) return;
+      const norm = _fluxolabNormModel(raw);
+      if (!norm || norm.indexOf('termica') === -1) return;
+      if (!out.has(norm)) out.set(norm, raw);
+    });
+  } catch (e) { console.warn('[pend] coletar térmicas falhou:', e); }
+  return out;
+}
+
+function pendSyncTermicas() {
+  try {
+    if (typeof _fluxolabPendenciasState === 'undefined' || !_fluxolabPendenciasState) return false;
+    if (typeof _fluxolabPendLoaded === 'undefined' || !_fluxolabPendLoaded) return false;
+    if (typeof _pendCanWrite === 'function' && !_pendCanWrite()) return false;
+    const modelos = pendCollectTermicasModelos();
+    if (!modelos.size) return false;
+    if (!Array.isArray(_fluxolabPendenciasState.termicas)) _fluxolabPendenciasState.termicas = [];
+    const list = _fluxolabPendenciasState.termicas;
+    const have = new Set();
+    list.forEach(r => { if (r && String(r.modelo || '').trim()) have.add(pendNormModelo(r.modelo)); });
+    const toAdd = [...modelos.entries()]
+      .filter(([norm]) => !have.has(pendNormModelo(norm)) && !have.has(norm))
+      .sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'))
+      .map(([, raw]) => raw);
+    if (!toAdd.length) return false;
+    toAdd.forEach(raw => {
+      let idx = list.findIndex(r => !String((r && r.modelo) || '').trim());
+      if (idx < 0) { list.push(pendEmptyRow()); idx = list.length - 1; }
+      list[idx].modelo = raw;
+    });
+    if (!list.length || String(list[list.length - 1].modelo || '').trim()) list.push(pendEmptyRow());
+    fluxolabSavePendenciasDebounced();
+    return true;
+  } catch (e) {
+    console.warn('[pend] sync térmicas falhou:', e);
+    return false;
+  }
+}
+window.pendSyncTermicas = pendSyncTermicas;
+
 async function fluxolabLoadPendencias() {
   if (typeof currentUser === 'undefined' || !currentUser) return;
   const client = _pendClient();
@@ -1021,7 +1078,7 @@ async function fluxolabLoadPendencias() {
       const {data, error} = await client.from('fluxolab_state').select('data').eq('key', 'pendencias_mistas_complexas').maybeSingle();
       if (!error && data && data.data) {
         // Extrai _viewState antes de atribuir ao estado de dados
-        const raw = Object.assign({ mistas: [], complexas: [] }, data.data);
+        const raw = Object.assign({ mistas: [], complexas: [], termicas: [] }, data.data);
         const viewState = raw._viewState || null;
         delete raw._viewState;
         _fluxolabPendenciasState = raw;
@@ -1040,7 +1097,7 @@ async function fluxolabLoadPendencias() {
       if (dirtyRaw && _pendCanWrite()) {
         const parsed = JSON.parse(dirtyRaw);
         if (parsed && parsed.state && parsed.ts && (Date.now() - parsed.ts < 120000)) {
-          _fluxolabPendenciasState = Object.assign({ mistas: [], complexas: [] }, parsed.state);
+          _fluxolabPendenciasState = Object.assign({ mistas: [], complexas: [], termicas: [] }, parsed.state);
           restoredFromDirtyBackup = true;
         } else {
           localStorage.removeItem(PEND_DIRTY_BACKUP_LS_KEY);
@@ -1085,18 +1142,19 @@ async function fluxolabLoadPendencias() {
 
   _fluxolabPendLoaded = true;
 
+  const _termChanged = pendSyncTermicas();
   pendResortAllTables();
 
   // IMPORTANTE: atualiza _fluxolabPendLastSavedJSON DEPOIS de pendGroupStateByPedido / pendApplyStateSort
   // para que abas passivas nunca fiquem com localSnap !== _fluxolabPendLastSavedJSON!
-  if (!restoredFromDirtyBackup) {
+  if (!restoredFromDirtyBackup && !_termChanged) {
     try { _fluxolabPendLastSavedJSON = JSON.stringify(_fluxolabPendenciasState); } catch (e) { _fluxolabPendLastSavedJSON = null; }
   } else {
     _fluxolabPendLastSavedJSON = null;
     fluxolabSavePendenciasNow(true);
   }
 
-  if (typeof _fluxolabActiveTab !== 'undefined' && (_fluxolabActiveTab === 'pendencias' || _fluxolabActiveTab === 'complexas')) {
+  if (typeof _fluxolabActiveTab !== 'undefined' && (_fluxolabActiveTab === 'pendencias' || _fluxolabActiveTab === 'complexas' || _fluxolabActiveTab === 'termicas')) {
     fluxolabRenderPendencias();
   }
 }
@@ -1204,7 +1262,7 @@ function fluxolabApplyRemoteSyncPend(remoteData) {
   }
 
   try {
-    const remoteSnap = JSON.stringify({ mistas: cleanRemote.mistas || [], complexas: cleanRemote.complexas || [] });
+    const remoteSnap = JSON.stringify({ mistas: cleanRemote.mistas || [], complexas: cleanRemote.complexas || [], termicas: cleanRemote.termicas || [] });
     // Ignora eco do nosso próprio save
     if (remoteSnap === _fluxolabPendLastSavedJSON || remoteSnap === _fluxolabPendInFlightJSON) {
       return;
@@ -1755,7 +1813,7 @@ function pendCommitRowChkByIndex(tableName, index, fromDebounce) {
 }
 
 function fluxolabClearPendTable(tableName) {
-  const label = tableName === 'mistas' ? 'Pendências Mistas' : 'Complexas';
+  const label = tableName === 'mistas' ? 'Pendências Mistas' : (tableName === 'termicas' ? 'Térmicas' : 'Complexas');
   if (confirm(`Tem certeza que deseja limpar a lista ${label}? Os ajustes de tamanho da tabela não serão perdidos.`)) {
     _fluxolabPendenciasState[tableName] = [pendEmptyRow()];
     _pendMarkLocalDirty();
@@ -1766,7 +1824,7 @@ function fluxolabClearPendTable(tableName) {
 
 function pendExpandBtnHtml(tableName, idx, count, isFilled, isExpanded, themeColor) {
   if (!isFilled || !count) return '';
-  const color = themeColor || (tableName === 'complexas' ? '#f472b6' : '#fbbf24');
+  const color = themeColor || (tableName === 'complexas' ? '#f472b6' : (tableName === 'termicas' ? '#fb923c' : '#fbbf24'));
   return `<button type="button" id="pnd-${tableName}-r${idx}-expand-btn" class="pend-expand-btn"
     onclick="event.stopPropagation();pendToggleExpand('${tableName}', ${idx})"
     title="Clique para expandir os ${count} pedido(s) / checklist(s) deste modelo"
@@ -2701,8 +2759,10 @@ function fluxolabRenderPendencias() {
     _pendRenderQueued = true;
     return;
   }
-  const isComplexasTab = (typeof _fluxolabActiveTab !== 'undefined' && _fluxolabActiveTab === 'complexas');
-  const panelId = isComplexasTab ? 'fluxolab-tab-complexas-panel' : 'fluxolab-tab-pendencias-panel';
+  const _activeTabNow = (typeof _fluxolabActiveTab !== 'undefined') ? _fluxolabActiveTab : '';
+  const isComplexasTab = _activeTabNow === 'complexas';
+  const isTermicasTab  = _activeTabNow === 'termicas';
+  const panelId = isTermicasTab ? 'fluxolab-tab-termicas-panel' : (isComplexasTab ? 'fluxolab-tab-complexas-panel' : 'fluxolab-tab-pendencias-panel');
   const panel = document.getElementById(panelId);
   if (!panel) return;
   _pendInjectLightCss();
@@ -2711,11 +2771,11 @@ function fluxolabRenderPendencias() {
     window._fluxolabEnsureModelosDatalist();
   }
 
-  const headerIcon  = isComplexasTab ? '⚙️' : '🧩';
-  const headerTitle = isComplexasTab ? 'Complexas' : 'Pendências Mistas';
-  const tblKey      = isComplexasTab ? 'complexas' : 'mistas';
-  const tblLabel    = isComplexasTab ? 'COMPLEXAS' : 'PENDÊNCIAS MISTAS';
-  const tblColor    = isComplexasTab ? '#f472b6' : '#fbbf24';
+  const headerIcon  = isTermicasTab ? '🔥' : (isComplexasTab ? '⚙️' : '🧩');
+  const headerTitle = isTermicasTab ? 'Térmicas' : (isComplexasTab ? 'Complexas' : 'Pendências Mistas');
+  const tblKey      = isTermicasTab ? 'termicas' : (isComplexasTab ? 'complexas' : 'mistas');
+  const tblLabel    = isTermicasTab ? 'TÉRMICAS' : (isComplexasTab ? 'COMPLEXAS' : 'PENDÊNCIAS MISTAS');
+  const tblColor    = isTermicasTab ? '#fb923c' : (isComplexasTab ? '#f472b6' : '#fbbf24');
 
   let html = `
     <div style="margin-bottom:24px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:space-between">
@@ -2745,8 +2805,8 @@ function fluxolabRenderPendencias() {
 
 function pendRefreshBolsoesLive() {
   if (typeof _fluxolabPendLoaded === 'undefined' || !_fluxolabPendLoaded || typeof _fluxolabPendenciasState === 'undefined') return;
-  const isComplexasTab = (typeof _fluxolabActiveTab !== 'undefined' && _fluxolabActiveTab === 'complexas');
-  const tableName = isComplexasTab ? 'complexas' : 'mistas';
+  const _activeTabNow2 = (typeof _fluxolabActiveTab !== 'undefined') ? _fluxolabActiveTab : '';
+  const tableName = _activeTabNow2 === 'termicas' ? 'termicas' : (_activeTabNow2 === 'complexas' ? 'complexas' : 'mistas');
   const rows = _fluxolabPendenciasState[tableName] || [];
   const labTooltipHdr = (typeof window.FLUXOLAB_LAB_TOOLTIP_HEADER === 'string') ? window.FLUXOLAB_LAB_TOOLTIP_HEADER : '';
   rows.forEach((row, idx) => {

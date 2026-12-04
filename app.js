@@ -28152,7 +28152,7 @@ function fluxolabStartListener() {
           try { fluxolabRenderChecklistsImported(); } catch(e) {}
         } else if (_fluxolabActiveTab === 'modelos') {
           try { fluxolabRenderModelos(); } catch(e) {}
-        } else if (_fluxolabActiveTab === 'pendencias' || _fluxolabActiveTab === 'complexas') {
+        } else if (_fluxolabActiveTab === 'pendencias' || _fluxolabActiveTab === 'complexas' || _fluxolabActiveTab === 'termicas') {
           try { if (typeof window.pendRefreshBolsoesLive === 'function') window.pendRefreshBolsoesLive(); } catch(e) {}
         } else if (_fluxolabActiveTab === 'planejamento') {
           try { if (typeof window.planRefreshBolsoesLive === 'function') window.planRefreshBolsoesLive(); } catch(e) {}
@@ -30206,6 +30206,7 @@ function fluxolabSwitchTab(tab) {
   const planejamentoPanel = document.getElementById('fluxolab-tab-planejamento-panel');
   const pendenciasPanel = document.getElementById('fluxolab-tab-pendencias-panel');
   const complexasPanel  = document.getElementById('fluxolab-tab-complexas-panel');
+  const termicasPanel   = document.getElementById('fluxolab-tab-termicas-panel');
   const btnBolsoes      = document.getElementById('fluxolab-tab-bolsoes');
   const btnModelos      = document.getElementById('fluxolab-tab-modelos');
   const btnChecklists   = document.getElementById('fluxolab-tab-checklists');
@@ -30214,6 +30215,7 @@ function fluxolabSwitchTab(tab) {
   const btnPlanejamento = document.getElementById('fluxolab-tab-planejamento');
   const btnPendencias   = document.getElementById('fluxolab-tab-pendencias');
   const btnComplexas    = document.getElementById('fluxolab-tab-complexas');
+  const btnTermicas     = document.getElementById('fluxolab-tab-termicas');
 
   const setBtn = (btn, active) => {
     if (!btn) return;
@@ -30229,6 +30231,7 @@ function fluxolabSwitchTab(tab) {
   if (planejamentoPanel) planejamentoPanel.style.display = tab === 'planejamento' ? '' : 'none';
   if (pendenciasPanel) pendenciasPanel.style.display = tab === 'pendencias' ? '' : 'none';
   if (complexasPanel)  complexasPanel.style.display  = tab === 'complexas'  ? '' : 'none';
+  if (termicasPanel)   termicasPanel.style.display   = tab === 'termicas'   ? '' : 'none';
 
   setBtn(btnBolsoes,    tab === 'bolsoes');
   setBtn(btnModelos,    tab === 'modelos');
@@ -30238,6 +30241,7 @@ function fluxolabSwitchTab(tab) {
   setBtn(btnPlanejamento, tab === 'planejamento');
   setBtn(btnPendencias, tab === 'pendencias');
   setBtn(btnComplexas,  tab === 'complexas');
+  setBtn(btnTermicas,   tab === 'termicas');
 
   // Ao trocar de subaba, só repinta os bolsões se houver mudança pendente
   if (tab === 'bolsoes' && window._fluxolabBolsoesDirty) {
@@ -30256,7 +30260,7 @@ function fluxolabSwitchTab(tab) {
         fluxolabLoadPlanejamento().catch(e => console.warn('[Planejamento] carga:', e));
       } else if (typeof fluxolabRenderPlanejamento === 'function') fluxolabRenderPlanejamento();
     }
-    if (tab === 'pendencias' || tab === 'complexas') {
+    if (tab === 'pendencias' || tab === 'complexas' || tab === 'termicas') {
       if (typeof fluxolabLoadPendencias === 'function' && (typeof _fluxolabPendLoaded === 'undefined' || !_fluxolabPendLoaded)) {
         fluxolabLoadPendencias().catch(e => console.warn('[Pendências] carga:', e));
       } else if (typeof fluxolabRenderPendencias === 'function') fluxolabRenderPendencias();
@@ -31395,12 +31399,13 @@ function _fluxolabApplyChecklistsLoaded() {
   if (typeof _fluxolabPendLoaded !== 'undefined' && _fluxolabPendLoaded
       && typeof _fluxolabPendenciasState !== 'undefined') {
     try {
+      if (typeof pendSyncTermicas === 'function') pendSyncTermicas();
       if (typeof pendResortAllTables === 'function') {
         pendResortAllTables();
       } else if (typeof pendGroupStateByPedido === 'function') {
         Object.keys(_fluxolabPendenciasState || {}).forEach(function(t) { pendGroupStateByPedido(t); });
       }
-      if (typeof _fluxolabActiveTab !== 'undefined' && (_fluxolabActiveTab === 'pendencias' || _fluxolabActiveTab === 'complexas')
+      if (typeof _fluxolabActiveTab !== 'undefined' && (_fluxolabActiveTab === 'pendencias' || _fluxolabActiveTab === 'complexas' || _fluxolabActiveTab === 'termicas')
           && typeof fluxolabRenderPendencias === 'function') {
         fluxolabRenderPendencias();
       }
@@ -31973,15 +31978,18 @@ function _fluxolabRenderCaindoDetailTable(items, k, opts) {
   </div>`;
 }
 
-function fluxolabAbrirModalSaiuDaLista(normKey, modeloLabel) {
+function fluxolabAbrirModalSaiuDaLista(normKey, modeloLabel, mode) {
   const modal = document.getElementById('modal-fluxolab-saiu-lista');
   if (!modal) return;
+  if (mode === 'caindo' || mode === 'saiu') window._fluxolabSaiuModalMode = mode;
+  else if (!window._fluxolabSaiuModalMode) window._fluxolabSaiuModalMode = 'saiu';
   window._fluxolabSaiuModalFilter = {
     normKey: normKey ? String(normKey) : '',
     modeloLabel: modeloLabel ? String(modeloLabel) : ''
   };
   const searchEl = document.getElementById('fluxolab-saiu-search');
   if (searchEl) searchEl.value = '';
+  window._fluxolabSaiuExpanded = new Set(); // sempre abre recolhido
   fluxolabRenderModalSaiuDaLista();
   modal.style.display = 'flex';
 }
@@ -31996,7 +32004,12 @@ function fluxolabRenderModalSaiuDaLista() {
 
   const esc = _fluxolabCaindoEsc;
   const hoje = _fluxolabGetCaindoHojeList();
-  const allSaiu = hoje.filter(r => r._saiuDaLista);
+  const _mode = window._fluxolabSaiuModalMode === 'caindo' ? 'caindo' : 'saiu';
+  const _isCaindo = _mode === 'caindo';
+  const allSaiu = hoje.filter(r => _isCaindo ? !r._saiuDaLista : r._saiuDaLista);
+  const _lbl = _isCaindo ? 'CAINDO HOJE' : 'SAIU DA LISTA';
+  const _rgb = _isCaindo ? '239,68,68' : '245,158,11';
+  const _clr = _isCaindo ? '#ef4444' : '#fbbf24';
   const rows = _fluxolabChecklistsImported || [];
   const sample = (rows && rows[0]) || (hoje && hoje[0]) || {};
   const k = _fluxolabDetectChecklistKeys(sample);
@@ -32029,17 +32042,18 @@ function fluxolabRenderModalSaiuDaLista() {
   const distinctModelsAll = new Set(allSaiu.map(r => _fluxolabNormModel(getModelo(r)))).size;
 
   if (titleEl) {
-    const countBadge = `<span style="display:inline-flex;align-items:center;gap:4px;background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.5);border-radius:8px;padding:2px 9px;font-size:11px;font-weight:900;color:#fbbf24;font-family:var(--mono)">${modelFiltered.length} SAIU DA LISTA</span>`;
+    const countBadge = `<span style="display:inline-flex;align-items:center;gap:4px;background:rgba(${_rgb},.18);border:1px solid rgba(${_rgb},.5);border-radius:8px;padding:2px 9px;font-size:11px;font-weight:900;color:${_clr};font-family:var(--mono)">${modelFiltered.length} ${_lbl}</span>`;
+    titleEl.style.color = _clr;
     titleEl.innerHTML = activeModelNk
-      ? `🚪 Saíram da Lista — ${esc(filterState.modeloLabel || activeModelNk)} ${countBadge}`
-      : `🚪 Saíram da Lista Hoje ${countBadge}`;
+      ? `${_isCaindo ? '🔥 Caindo Hoje' : '🚪 Saíram da Lista'} — ${esc(filterState.modeloLabel || activeModelNk)} ${countBadge}`
+      : `${_isCaindo ? '🔥 Caindo Hoje' : '🚪 Saíram da Lista Hoje'} ${countBadge}`;
   }
 
   if (subEl) {
     if (activeModelNk) {
-      subEl.textContent = `${modelFiltered.length} pedido(s) deste modelo que caíram hoje e já saíram nas importações seguintes`;
+      subEl.textContent = _isCaindo ? `${modelFiltered.length} pedido(s) ativo(s) deste modelo que vencem ou já venceram hoje` : `${modelFiltered.length} pedido(s) deste modelo que caíram hoje e já saíram nas importações seguintes`;
     } else {
-      subEl.textContent = allSaiu.length > 0
+      subEl.textContent = _isCaindo ? (allSaiu.length > 0 ? `${allSaiu.length} pedido(s) ativo(s) em ${distinctModelsAll} modelo(s) que vencem ou já venceram hoje` : 'Nenhum pedido caindo hoje') : allSaiu.length > 0
         ? `${allSaiu.length} pedido(s) em ${distinctModelsAll} modelo(s) que caíram hoje e já saíram nas importações seguintes`
         : 'Nenhum pedido que caiu hoje saiu da lista até o momento';
     }
@@ -32055,7 +32069,7 @@ function fluxolabRenderModalSaiuDaLista() {
   }
 
   if (!allSaiu.length) {
-    content.innerHTML = '<div style="text-align:center;padding:48px 20px;color:var(--muted);font-size:13px">Nenhum pedido saiu da lista hoje até o momento.</div>';
+    content.innerHTML = '<div style="text-align:center;padding:48px 20px;color:var(--muted);font-size:13px">' + (_isCaindo ? 'Nenhum pedido caindo hoje.' : 'Nenhum pedido saiu da lista hoje até o momento.') + '</div>';
     return;
   }
 
@@ -32076,7 +32090,27 @@ function fluxolabRenderModalSaiuDaLista() {
     return a[0].localeCompare(b[0]);
   });
 
-  content.innerHTML = entries.map(([modelo, items]) => {
+  // Modal abre recolhido: só modelo + quantidade. Clique no modelo expande os pedidos.
+  window._fluxolabSaiuExpanded = window._fluxolabSaiuExpanded || new Set();
+  const _saiuAutoOpen = !!activeModelNk || !!q; // filtro por modelo/busca já mostra os pedidos
+  window._fluxolabSaiuRenderIdx = function(i) {
+    const e = entries[i];
+    return e ? _fluxolabRenderCaindoDetailTable(e[1], k, { showSaiuTime: !_isCaindo }) : '';
+  };
+  window._fluxolabSaiuToggle = function(el, i, nk) {
+    const det = document.getElementById('saiu-det-' + i);
+    if (!det) return;
+    const open = det.style.display !== 'none';
+    if (!open && !det.hasChildNodes() && window._fluxolabSaiuRenderIdx) det.innerHTML = window._fluxolabSaiuRenderIdx(i);
+    det.style.display = open ? 'none' : '';
+    const a = el.querySelector('.saiu-arr');
+    if (a) a.style.transform = open ? '' : 'rotate(180deg)';
+    if (open) window._fluxolabSaiuExpanded.delete(nk); else window._fluxolabSaiuExpanded.add(nk);
+  };
+  content.innerHTML = entries.map(([modelo, items], gIdx) => {
+    const _nkG = _fluxolabNormModel(modelo);
+    const _isOpenG = _saiuAutoOpen || window._fluxolabSaiuExpanded.has(_nkG);
+    const _nkGEnc = encodeURIComponent(_nkG).replace(/'/g, '%27');
     items.sort((a, b) => {
       const ta = a._saiuAt || 0;
       const tb = b._saiuAt || 0;
@@ -32084,15 +32118,16 @@ function fluxolabRenderModalSaiuDaLista() {
       return String(a._pedidoKey || '').localeCompare(String(b._pedidoKey || ''), undefined, { numeric: true });
     });
     const badges = _fluxolabRowsBadgesHtml(items, k.tipo, 'xs');
-    return `<div style="background:var(--bg2);border:1px solid rgba(245,158,11,.28);border-radius:12px;overflow:hidden;margin-bottom:14px">
-      <div style="padding:10px 14px;background:rgba(245,158,11,.08);border-bottom:1px solid rgba(245,158,11,.2);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+    return `<div style="background:var(--bg2);border:1px solid rgba(${_rgb},.28);border-radius:12px;overflow:hidden;margin-bottom:14px">
+      <div onclick="_fluxolabSaiuToggle(this, ${gIdx}, decodeURIComponent('${_nkGEnc}'))" title="Clique para ${'expandir/recolher'} os pedidos deste modelo" style="padding:10px 14px;background:rgba(${_rgb},.08);border-bottom:${_isOpenG ? '1px solid rgba(' + _rgb + ',.2)' : 'none'};display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;cursor:pointer;user-select:none">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0">
+          <span class="saiu-arr" style="color:var(--muted);font-size:12px;transition:transform .2s;flex-shrink:0;${_isOpenG ? 'transform:rotate(180deg)' : ''}">▾</span>
           <span style="font-size:13px;font-weight:700;color:var(--text);word-break:break-word">${esc(modelo)}</span>
           ${badges}
         </div>
-        <span style="display:inline-flex;align-items:center;gap:4px;background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.5);border-radius:6px;padding:2px 8px;font-size:10px;font-weight:800;color:#fbbf24;white-space:nowrap">${items.length} SAIU DA LISTA</span>
+        <span style="display:inline-flex;align-items:center;gap:4px;background:rgba(${_rgb},.18);border:1px solid rgba(${_rgb},.5);border-radius:6px;padding:2px 8px;font-size:10px;font-weight:800;color:${_clr};white-space:nowrap">${items.length} ${_lbl}</span>
       </div>
-      ${_fluxolabRenderCaindoDetailTable(items, k, { showSaiuTime: true })}
+      <div id="saiu-det-${gIdx}" style="display:${_isOpenG ? '' : 'none'}">${_isOpenG ? _fluxolabRenderCaindoDetailTable(items, k, { showSaiuTime: !_isCaindo }) : ''}</div>
     </div>`;
   }).join('');
 }
@@ -32191,8 +32226,8 @@ function fluxolabRenderCaindoHoje() {
   const totalModelosSaiu = saiuPorNormModel.size;
 
   const saiuCardHtml = `
-    <div role="button" tabindex="0" onclick="fluxolabAbrirModalSaiuDaLista()"
-      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();fluxolabAbrirModalSaiuDaLista();}"
+    <div role="button" tabindex="0" onclick="fluxolabAbrirModalSaiuDaLista('', '', 'saiu')"
+      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();fluxolabAbrirModalSaiuDaLista('', '', 'saiu');}"
       title="${totalSaiu > 0 ? `Clique para ver os ${totalSaiu} pedido(s) que saíram da lista hoje` : 'Nenhum pedido saiu da lista hoje'}"
       style="background:var(--bg2);border:1px solid ${totalSaiu > 0 ? 'rgba(245,158,11,.45)' : 'var(--border2)'};border-radius:12px;padding:14px 16px;cursor:pointer;transition:all .15s;user-select:none"
       onmouseover="this.style.borderColor='#fbbf24';this.style.transform='translateY(-1px)'"
@@ -32205,8 +32240,23 @@ function fluxolabRenderCaindoHoje() {
       <div style="font-size:10px;color:var(--muted);margin-top:4px">${totalSaiu > 0 ? `${totalModelosSaiu} modelo(s) · clique para ver quais saíram` : 'nenhum pedido saiu hoje'}</div>
     </div>`;
 
+  const caindoCardHtml = `
+    <div role="button" tabindex="0" onclick="fluxolabAbrirModalSaiuDaLista('', '', 'caindo')"
+      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();fluxolabAbrirModalSaiuDaLista('', '', 'caindo');}"
+      title="${totalAtivos > 0 ? `Clique para ver os ${totalAtivos} pedido(s) caindo hoje, por modelo` : 'Nenhum pedido caindo hoje'}"
+      style="background:var(--bg2);border:1px solid ${totalAtivos > 0 ? 'rgba(239,68,68,.45)' : 'var(--border2)'};border-radius:12px;padding:14px 16px;cursor:pointer;transition:all .15s;user-select:none"
+      onmouseover="this.style.borderColor='#ef4444';this.style.transform='translateY(-1px)'"
+      onmouseout="this.style.borderColor='${totalAtivos > 0 ? 'rgba(239,68,68,.45)' : 'var(--border2)'}';this.style.transform=''">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+        <span style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)">Caindo Hoje</span>
+        ${totalAtivos > 0 ? '<span style="font-size:10px;font-weight:700;color:#ef4444">Ver ↗</span>' : ''}
+      </div>
+      <div style="font-size:26px;font-weight:900;color:#ef4444;font-family:var(--mono)">${totalAtivos}</div>
+      <div style="font-size:10px;color:var(--muted);margin-top:4px">${totalAtivos > 0 ? `${totalModelos} modelo(s) · clique para ver quais caem` : 'pedidos únicos ativos'}</div>
+    </div>`;
+
   if (stats) stats.innerHTML =
-    statCard('Caindo Hoje', totalAtivos, '#ef4444', 'pedidos únicos ativos') +
+    caindoCardHtml +
     saiuCardHtml +
     statCard('Modelos Afetados', totalModelos, '#22d3ee', 'equipamentos distintos') +
     statCard('Urgência LAB', totalUrg, totalUrg ? '#ef4444' : 'var(--text)', 'pedidos urgentes') +
@@ -32221,7 +32271,7 @@ function fluxolabRenderCaindoHoje() {
     if (totalSaiu > 0) {
       grid.innerHTML = `<div style="text-align:center;padding:60px 20px;display:flex;flex-direction:column;align-items:center;gap:14px">
         <div style="color:#4ade80;font-size:15px;font-weight:700">✅ Nenhum checklist ativo caindo hoje!</div>
-        <button type="button" onclick="fluxolabAbrirModalSaiuDaLista()" style="display:inline-flex;align-items:center;gap:8px;background:rgba(245,158,11,.16);border:1px solid rgba(245,158,11,.5);border-radius:10px;padding:9px 16px;font-size:13px;font-weight:800;color:#fbbf24;cursor:pointer;font-family:var(--font)">
+        <button type="button" onclick="fluxolabAbrirModalSaiuDaLista('', '', 'saiu')" style="display:inline-flex;align-items:center;gap:8px;background:rgba(245,158,11,.16);border:1px solid rgba(245,158,11,.5);border-radius:10px;padding:9px 16px;font-size:13px;font-weight:800;color:#fbbf24;cursor:pointer;font-family:var(--font)">
           🚪 Ver ${totalSaiu} pedido(s) que saíram da lista hoje ↗
         </button>
       </div>`;
@@ -32263,7 +32313,7 @@ function fluxolabRenderCaindoHoje() {
     const _nkEnc = encodeURIComponent(normKey).replace(/'/g, '%27');
     const _modEnc = encodeURIComponent(modelo).replace(/'/g, '%27');
     const _saiuModelBadge = _saiuQtd > 0
-      ? `<button type="button" onclick="event.stopPropagation();fluxolabAbrirModalSaiuDaLista(decodeURIComponent('${_nkEnc}'), decodeURIComponent('${_modEnc}'))" title="Clique para ver qual(is) ${_saiuQtd} pedido(s) deste modelo saiu(íram) da lista" style="display:inline-flex;align-items:center;gap:4px;background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.5);border-radius:6px;padding:1px 7px;font-size:10px;font-weight:800;color:#fbbf24;white-space:nowrap;cursor:pointer;font-family:var(--font);transition:all .15s" onmouseover="this.style.background='rgba(245,158,11,.28)';this.style.borderColor='#fbbf24'" onmouseout="this.style.background='rgba(245,158,11,.15)';this.style.borderColor='rgba(245,158,11,.5)'">${_saiuQtd} SAIU DA LISTA ▾</button>`
+      ? `<button type="button" onclick="event.stopPropagation();fluxolabAbrirModalSaiuDaLista(decodeURIComponent('${_nkEnc}'), decodeURIComponent('${_modEnc}'), 'saiu')" title="Clique para ver qual(is) ${_saiuQtd} pedido(s) deste modelo saiu(íram) da lista" style="display:inline-flex;align-items:center;gap:4px;background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.5);border-radius:6px;padding:1px 7px;font-size:10px;font-weight:800;color:#fbbf24;white-space:nowrap;cursor:pointer;font-family:var(--font);transition:all .15s" onmouseover="this.style.background='rgba(245,158,11,.28)';this.style.borderColor='#fbbf24'" onmouseout="this.style.background='rgba(245,158,11,.15)';this.style.borderColor='rgba(245,158,11,.5)'">${_saiuQtd} SAIU DA LISTA ▾</button>`
       : '';
 
     const cellNum = (val, color) => val == null
@@ -32963,6 +33013,7 @@ function _fluxolabModelosEmProgramacaoOuPendencias(){
     if (st) {
       (st.mistas || []).forEach(r => { if (r && String(r.modelo || '').trim()) add(r.modelo); });
       (st.complexas || []).forEach(r => { if (r && String(r.modelo || '').trim()) add(r.modelo); });
+      (st.termicas || []).forEach(r => { if (r && String(r.modelo || '').trim()) add(r.modelo); });
     }
   } catch (e) {}
   return set;
@@ -32980,7 +33031,7 @@ function _fluxolabModeloJaNaLista(destino, modelo){
       const list = (_fluxolabPlanejamentoState && _fluxolabPlanejamentoState.tabela1) || [];
       return list.some(r => r && r.modelo && _fluxolabNormModel(r.modelo) === norm);
     }
-    if (destino === 'mistas' || destino === 'complexas') {
+    if (destino === 'mistas' || destino === 'complexas' || destino === 'termicas') {
       const list = (_fluxolabPendenciasState && _fluxolabPendenciasState[destino]) || [];
       return list.some(r => r && r.modelo && _fluxolabNormModel(r.modelo) === norm);
     }
@@ -33025,6 +33076,7 @@ function fluxolabModeloCtxMenu(e, modeloEnc){
     ${opt('lote', '📥 Entrada em Lote Laboratório', '#22d3ee', _fluxolabModeloJaNaLista('lote', modelo))}
     ${opt('mistas', '⚠ Pendências Mistas', '#fbbf24', _fluxolabModeloJaNaLista('mistas', modelo))}
     ${opt('complexas', '🧩 Complexas', '#f472b6', _fluxolabModeloJaNaLista('complexas', modelo))}
+    ${opt('termicas', '🔥 Térmicas', '#fb923c', _fluxolabModeloJaNaLista('termicas', modelo))}
   `;
 
   menu.style.display = 'block';
@@ -33085,7 +33137,7 @@ async function fluxolabIncluirModeloNoPlano(destino, modelo){
     return;
   }
 
-  if (destino === 'mistas' || destino === 'complexas') {
+  if (destino === 'mistas' || destino === 'complexas' || destino === 'termicas') {
     if (typeof fluxolabLoadPendencias === 'function' && (typeof _fluxolabPendLoaded === 'undefined' || !_fluxolabPendLoaded)) {
       await fluxolabLoadPendencias();
     }
@@ -33104,7 +33156,7 @@ async function fluxolabIncluirModeloNoPlano(destino, modelo){
     fillFirstEmpty(_fluxolabPendenciasState[destino]);
     if (typeof fluxolabSavePendenciasDebounced === 'function') fluxolabSavePendenciasDebounced();
     if (typeof fluxolabRenderPendencias === 'function') fluxolabRenderPendencias();
-    const nome = destino === 'mistas' ? 'Pendências Mistas' : 'Complexas';
+    const nome = destino === 'mistas' ? 'Pendências Mistas' : (destino === 'termicas' ? 'Térmicas' : 'Complexas');
     if (typeof toast === 'function') toast('Incluído em ' + nome + ': ' + modelo);
     else if (typeof showToast === 'function') showToast('Incluído em ' + nome, 'ok');
     try { fluxolabRenderModelos(); } catch (e) {}

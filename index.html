@@ -107,7 +107,11 @@ body.ro-visu-fluxolab #fluxolab-tab-pendencias-panel button,
 body.ro-visu-fluxolab #fluxolab-tab-complexas-panel input,
 body.ro-visu-fluxolab #fluxolab-tab-complexas-panel textarea,
 body.ro-visu-fluxolab #fluxolab-tab-complexas-panel select,
-body.ro-visu-fluxolab #fluxolab-tab-complexas-panel button {
+body.ro-visu-fluxolab #fluxolab-tab-complexas-panel button,
+body.ro-visu-fluxolab #fluxolab-tab-termicas-panel input,
+body.ro-visu-fluxolab #fluxolab-tab-termicas-panel textarea,
+body.ro-visu-fluxolab #fluxolab-tab-termicas-panel select,
+body.ro-visu-fluxolab #fluxolab-tab-termicas-panel button {
   pointer-events: none !important;
   opacity: 0.55 !important;
 }
@@ -4167,6 +4171,11 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
           font-family:var(--font);font-size:13px;font-weight:700;padding:8px 18px 10px;cursor:pointer;
           letter-spacing:.02em;transition:all .15s;margin-bottom:-1px;
         ">⚙️ Complexas</button>
+        <button id="fluxolab-tab-termicas" onclick="fluxolabSwitchTab('termicas')" style="
+          background:none;border:none;border-bottom:2px solid transparent;color:var(--muted);
+          font-family:var(--font);font-size:13px;font-weight:700;padding:8px 18px 10px;cursor:pointer;
+          letter-spacing:.02em;transition:all .15s;margin-bottom:-1px;
+        ">🔥 Térmicas</button>
       </div>
       <!-- Separador vertical + Checklists Importados isolado à direita -->
       <div style="display:flex;align-items:flex-end;margin-bottom:-1px">
@@ -4410,6 +4419,9 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 
     <!-- ═══ ABA: COMPLEXAS ═══ -->
     <div id="fluxolab-tab-complexas-panel" style="display:none;padding:12px"></div>
+
+    <!-- ═══ ABA: TÉRMICAS ═══ -->
+    <div id="fluxolab-tab-termicas-panel" style="display:none;padding:12px"></div>
 
     <!-- ═══ ABA: CHECKLISTS LIBERADOS HOJE ═══ -->
     <div id="fluxolab-tab-liberados-panel" style="display:none">
@@ -5304,9 +5316,9 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="supabase-compat-shim.js?v=6"></script>
-<script src="app.js?v=116"></script>
+<script src="app.js?v=119"></script>
 <script src="planejamento.js?v=22"></script>
-<script src="pendencias.js?v=21"></script>
+<script src="pendencias.js?v=22"></script>
 
 
 <!-- ═══ ALERTA FIXO: SELB EM ANDAMENTO (Complexa / Montagem / Limpeza) ═══ -->
