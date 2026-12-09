@@ -33,7 +33,7 @@
 /* ── Paleta sutil de 4 grupos semânticos (triplas RGB para máxima compatibilidade) ── */
 #topbar-tabs { --tc: 52, 211, 153; }                                                      /* padrão herdado: Esmeralda */
 #tab-dashboard, #tab-maquinas-a, #tab-gaiola-lab, #tab-fluxolab { --tc: 52, 211, 153; }   /* Esmeralda — operação/fluxo */
-#tab-consulta, #tab-relatorios, #tab-scanner, #tab-bip-mobile, #tab-equip { --tc: 96, 165, 250; } /* Azul — consulta/ferramentas */
+#tab-consulta, #tab-relatorios, #tab-bip-mobile, #tab-equip { --tc: 96, 165, 250; } /* Azul — consulta/ferramentas */
 #tab-pecas, #tab-solicitacoes, #tab-perdidas { --tc: 251, 191, 36; }                      /* Âmbar — peças/atenção */
 #tab-garantia, #tab-tempo-selb, #tab-admin { --tc: 167, 139, 250; }                       /* Violeta — garantia/gestão */
 
@@ -44,7 +44,6 @@
 [data-theme="light"] #tab-fluxolab { --tc: 5, 150, 105; }
 [data-theme="light"] #tab-consulta,
 [data-theme="light"] #tab-relatorios,
-[data-theme="light"] #tab-scanner,
 [data-theme="light"] #tab-bip-mobile,
 [data-theme="light"] #tab-equip { --tc: 37, 99, 235; }
 [data-theme="light"] #tab-pecas,

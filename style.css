@@ -2014,19 +2014,6 @@ html,body{
     padding: 10px !important;
   }
 
-  /* Layout principal do scanner (câmera e form) */
-  #view-scanner > div {
-    flex-direction: column !important;
-    gap: 14px !important;
-  }
-  
-  #scanner-camera-panel, 
-  #view-scanner .card, 
-  #view-scanner > div > div {
-    width: 100% !important;
-    min-width: 100% !important;
-  }
-
   /* Ajuste de formulários e inputs */
   .inp, .sel, .sinp {
     font-size: 14px !important;

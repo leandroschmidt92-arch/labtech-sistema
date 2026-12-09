@@ -17,7 +17,7 @@
   var CANONICAL_ORDER = [
     'tab-dashboard', 'tab-consulta', 'tab-relatorios', 'tab-pecas',
     'tab-solicitacoes', 'tab-maquinas-a', 'tab-gaiola-lab', 'tab-perdidas',
-    'tab-garantia', 'tab-scanner', 'tab-fluxolab', 'tab-bip-mobile',
+    'tab-garantia', 'tab-fluxolab', 'tab-bip-mobile',
     'tab-tempo-selb', 'tab-admin', 'tab-equip'
   ];
 
@@ -32,7 +32,6 @@
     'tab-gaiola-lab':   '<circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.4 2.4 4.8-5.2"/>',
     'tab-perdidas':     '<path d="M10.3 3.9L2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4.2"/><circle cx="12" cy="16.8" r=".7" fill="currentColor"/>',
     'tab-garantia':     '<path d="M12 3l7.5 3v6c0 4.8-3.2 8.2-7.5 9.5C7.7 20.2 4.5 16.8 4.5 12V6L12 3z"/><path d="M9 12.2l2 2 4.2-4.4"/>',
-    'tab-scanner':      '<path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><path d="M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M5 12h14"/>',
     'tab-fluxolab':     '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.2L10.8 15.8"/><path d="M15.8 7.2L13.2 15.8"/><path d="M8.5 6h7"/>',
     'tab-bip-mobile':   '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18h3"/><path d="M9.5 7.5h5M9.5 11h5"/>',
     'tab-tempo-selb':   '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.8 1.6"/><path d="M9.5 2.5h5"/><path d="M12 2.5V6"/>',

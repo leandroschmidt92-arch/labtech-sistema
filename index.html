@@ -7,8 +7,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=17">
-<link rel="stylesheet" href="topbar-tabs.css?v=3">
+<link rel="stylesheet" href="style.css?v=18">
+<link rel="stylesheet" href="topbar-tabs.css?v=4">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
 <script>if(window.Chart){Chart.defaults.maintainAspectRatio=false;}</script>
 
@@ -1079,7 +1079,6 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
       <button class="tab" id="tab-gaiola-lab" onclick="setView('gaiola-lab',this)">🔬 Qualidade</button>
       <button class="tab" id="tab-perdidas"   onclick="setView('perdidas',this)">🔍 Máquinas Perdidas</button>
       <button class="tab" id="tab-garantia"   onclick="setView('garantia',this)">🛡️ Garantia</button>
-      <button class="tab" id="tab-scanner"    onclick="setView('scanner',this)">📷 Leitor OCR</button>
       <button class="tab" id="tab-fluxolab"   onclick="setView('fluxolab',this)">🔬 FluxoLAB</button>
       <button class="tab" id="tab-bip-mobile" onclick="setView('bip-mobile',this)" style="display:none">📱 Bip Mobile</button>
       <button class="tab" id="tab-tempo-selb" onclick="setView('tempo-selb',this)" style="display:none">⏱️ Tempo SELB</button>
@@ -3953,158 +3952,6 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
     </div>
   </div>
 
-  <!-- ══════════════════════════════════════
-       VIEW: LEITOR OCR (SCANNER)
-  ══════════════════════════════════════ -->
-  <div class="view" id="view-scanner" style="padding: 10px;">
-    <!-- Header -->
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;flex-wrap:wrap;gap:10px">
-      <div>
-        <h2 style="font-size:18px;font-weight:600;color:var(--accent)">📷 Leitor OCR de Documentos</h2>
-        <p style="font-size:12px;color:var(--muted);margin-top:3px">Aponte a câmera para uma folha A4 com os dados ou carregue uma imagem para ler automaticamente o Contador e Série</p>
-      </div>
-      <div>
-        <button onclick="scannerResetAll()" style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--muted);font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer">🔄 Reiniciar</button>
-      </div>
-    </div>
-
-    <!-- Main Grid Layout -->
-    <div style="display:flex;flex-direction:column;gap:20px;align-items:stretch">
-      <!-- Camera/Upload Panel (Top Side) -->
-      <div id="scanner-camera-panel" style="width:100%;display:flex;flex-direction:column;gap:16px">
-        <div style="background:var(--bg2);border:1px solid var(--border2);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:16px">
-          
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
-            <h3 style="font-size:14px;font-weight:700;color:var(--text);margin:0">Câmera / Captura</h3>
-            <select id="scanner-camera-select" class="sel" style="margin:0;width:auto;max-width:180px;font-size:11px;padding:4px 8px;height:30px" onchange="scannerStartCamera()"></select>
-          </div>
-
-          <!-- Video Preview Container with A4 Target Box Overlay -->
-          <div style="position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:10px;overflow:hidden;border:1px solid var(--border2);display:flex;align-items:center;justify-content:center">
-            <video id="scanner-video" autoplay playsinline style="width:100%;height:100%;object-fit:cover;transform:scaleX(1)"></video>
-            
-            <!-- Video Placeholder/Overlay -->
-            <div id="scanner-video-placeholder" style="position:absolute;inset:0;background:rgba(10,12,20,0.85);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted);font-size:12px;text-align:center;padding:20px">
-              <span style="font-size:28px">📷</span>
-              <span>Câmera inativa.<br>Selecione uma câmera ou clique no botão abaixo para iniciar.</span>
-            </div>
-
-            <!-- Target A4 Grid Overlay (Visible only when camera is active) -->
-            <div id="scanner-target-overlay" style="display:none;position:absolute;inset:20px;border:2px dashed var(--accent);border-radius:6px;pointer-events:none;background:rgba(79,142,247,0.03);box-shadow:0 0 0 9999px rgba(10,12,20,0.4)">
-              <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:10px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.05em;background:var(--bg1);padding:4px 8px;border-radius:4px;white-space:nowrap">
-                Aponte para a Etiqueta SELB
-              </div>
-            </div>
-            
-            <canvas id="scanner-canvas" style="display:none"></canvas>
-          </div>
-
-          <!-- Controls Button Group -->
-          <div style="display:flex;gap:10px;flex-wrap:wrap">
-            <button id="btn-scanner-toggle" onclick="scannerToggleCamera()" class="btn bg" style="flex:1;min-width:140px;height:40px">
-              📷 Iniciar Câmera
-            </button>
-            <button id="btn-scanner-capture" onclick="scannerCapturePhoto()" class="btn bp" style="flex:1;min-width:140px;height:40px" disabled>
-              ⚡ Capturar Manual
-            </button>
-          </div>
-
-          <div style="text-align:center;position:relative;margin:6px 0">
-            <hr style="border:none;border-top:1px solid var(--border2);margin:0">
-            <span style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:var(--bg2);padding:0 8px;font-size:10px;color:var(--muted)">OU</span>
-          </div>
-
-          <div>
-            <input type="file" id="scanner-file" accept="image/*" style="display:none" onchange="scannerOnFileSelect(this)">
-            <button onclick="document.getElementById('scanner-file').click()" class="btn bg" style="width:100%;height:38px;border-style:dashed;color:var(--accent)">
-              📁 Carregar Imagem da Galeria
-            </button>
-          </div>
-        </div>
-
-        <!-- Progress / Feedback Card -->
-        <div id="scanner-progress-card" style="display:none;background:var(--bg2);border:1px solid var(--border2);border-radius:14px;padding:16px;flex-direction:column;gap:10px">
-          <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:600">
-            <span id="scanner-progress-status" style="color:var(--text)">Processando imagem...</span>
-            <span id="scanner-progress-pct" style="color:var(--accent)">0%</span>
-          </div>
-          <div style="width:100%;height:6px;background:var(--bg3);border-radius:3px;overflow:hidden">
-            <div id="scanner-progress-bar" style="width:0%;height:100%;background:linear-gradient(90deg, var(--accent), var(--accent2));transition:width 0.2s"></div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Analysis & Registration Form (Bottom Side) -->
-      <div style="width:100%;display:flex;flex-direction:column;gap:16px">
-        <div style="background:var(--bg2);border:1px solid var(--border2);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:14px">
-          <h3 style="font-size:14px;font-weight:700;color:var(--text);margin:0">Informações Identificadas</h3>
-
-          <!-- Form Fields -->
-          <div>
-            <label class="flbl">SELB / Código *</label>
-            <input class="inp" id="scanner-field-selb" type="text" list="scanner-selb-list" placeholder="Digite ou selecione o SELB..." maxlength="10" 
-              style="text-transform:uppercase;font-family:var(--mono);letter-spacing:.05em" oninput="this.value=this.value.toUpperCase();scannerOnSelbInput()">
-            <datalist id="scanner-selb-list"></datalist>
-          </div>
-
-          <div>
-            <label class="flbl">Equipamento</label>
-            <input class="inp" id="scanner-field-equip" type="text" placeholder="Detectado automaticamente" readonly style="color:var(--muted);font-size:12px">
-          </div>
-
-          <div style="display:flex;gap:10px">
-            <div style="flex:1">
-              <label class="flbl">Nº de Série</label>
-              <input class="inp" id="scanner-field-serie" type="text" placeholder="Auto" readonly style="color:var(--muted);font-size:12px;font-family:var(--mono)">
-            </div>
-            <div style="flex:1">
-              <label class="flbl">SKU</label>
-              <input class="inp" id="scanner-field-sku" type="text" placeholder="Auto" readonly style="color:var(--muted);font-size:12px;font-family:var(--mono)">
-            </div>
-          </div>
-
-          <div>
-            <label class="flbl">Unitizador</label>
-            <input class="inp" id="scanner-field-unitizador" type="text" placeholder="Auto" readonly style="color:var(--purple);font-size:12px;font-family:var(--mono);border-color:rgba(167,139,250,0.3)">
-          </div>
-
-          <div>
-            <label class="flbl">Contador PB *</label>
-            <input class="inp" id="scanner-field-contador-pb" type="number" min="0" placeholder="Ex: 123456" style="font-family:var(--mono)">
-          </div>
-          <div>
-            <label class="flbl">Contador Color</label>
-            <input class="inp" id="scanner-field-contador-color" type="number" min="0" placeholder="Ex: 123456" style="font-family:var(--mono)">
-          </div>
-
-          <div>
-            <label class="flbl">Observação (opcional)</label>
-            <input class="inp" id="scanner-field-obs" type="text" placeholder="Ex: Lido via OCR da câmera">
-          </div>
-
-          <!-- Actions -->
-          <div id="scanner-err-msg" class="merr" style="margin-top:0"></div>
-          
-          <button id="btn-scanner-submit" onclick="scannerSaveRecord()" class="btn bp" style="width:100%;height:44px;font-weight:700" disabled>
-            💾 Registrar na Qualidade
-          </button>
-        </div>
-
-        <!-- Raw Text Preview Card (Expansible) -->
-        <div style="background:var(--bg2);border:1px solid var(--border2);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:8px">
-          <div style="display:flex;justify-content:space-between;align-items:center;cursor:pointer" onclick="document.getElementById('scanner-raw-box').style.display = document.getElementById('scanner-raw-box').style.display === 'none' ? 'block' : 'none'">
-            <h4 style="font-size:12px;font-weight:700;color:var(--text);margin:0">📝 Texto Bruto Extraído (OCR)</h4>
-            <span style="font-size:12px;color:var(--muted)">▼</span>
-          </div>
-          <div id="scanner-raw-box" style="display:none;margin-top:8px">
-            <textarea id="scanner-raw-text" readonly style="width:100%;height:100px;background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:8px;font-family:var(--mono);font-size:10px;color:var(--muted);resize:none" placeholder="O texto extraído da imagem aparecerá aqui..."></textarea>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-
   <!-- ── FLUXOLAB ── -->
   <div class="view" id="view-fluxolab" style="padding:20px 24px;position:relative;overflow:visible">
 
@@ -5327,13 +5174,12 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.19.1/umd/index.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="supabase-compat-shim.js?v=6"></script>
-<script src="app.js?v=121"></script>
+<script src="app.js?v=124"></script>
 <script src="manutencao.js?v=2"></script>
 <script src="admin-badges.js?v=1"></script>
-<script src="topbar-tabs.js?v=2"></script>
+<script src="topbar-tabs.js?v=3"></script>
 <script src="planejamento.js?v=22"></script>
 <script src="pendencias.js?v=22"></script>
 

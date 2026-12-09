@@ -3635,11 +3635,6 @@ function setView(v,btn){
   if(v==='garantia')    { startGarantiaListener(); renderGarantiaView(); }
   if(v==='admin')       { renderScheduleOverrideBtn(); renderSbUsagePanel(true); _sbUsageStartAutoRefresh(); if(typeof manutRenderAdmin === 'function') manutRenderAdmin(); }
   if(v !== 'admin')     { _sbUsageStopAutoRefresh(); }
-  if(v !== 'scanner') {
-    if(typeof scannerStopCamera === 'function') scannerStopCamera();
-  } else {
-    if(typeof scannerInit === 'function') scannerInit();
-  }
   document.querySelectorAll('.view').forEach(e=>e.classList.remove('active'));
   document.getElementById('view-'+v).classList.add('active');
   document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
@@ -26306,852 +26301,6 @@ function qualClearPrintArea(){
   if(totais) totais.innerHTML = '<p style="color:var(--text3);font-size:12px">Cole os SELBs acima para ver os totais por modelo.</p>';
 }
 
-// ════════════════════════════════════════════════════════════════════════
-// 📷 SISTEMA DO LEITOR OCR (SCANNER DE CONTADOR E SÉRIE)
-// ════════════════════════════════════════════════════════════════════════
-let scannerStream = null;
-let scannerBarcodeInterval = null;
-let scannerOcrInterval = null;
-let ocrRunning = false;
-let barcodeLoopRunning = false;
-let ocrLoopRunning = false;
-
-// Inicializa a aba de scanner
-async function scannerInit(){
-  scannerResetAll();
-  
-  // Registra escutador de erros global para exibir no celular se algo falhar no JavaScript
-  window.addEventListener('error', function(e) {
-    const errEl = document.getElementById('scanner-err-msg');
-    if(errEl) {
-      errEl.textContent = `❌ Erro JS: ${e.message || 'Erro desconhecido'} (${(e.filename || '').split('/').pop()}:${e.lineno})`;
-      errEl.style.display = 'block';
-      errEl.style.background = 'rgba(239, 68, 68, 0.1)';
-      errEl.style.borderColor = 'rgba(239, 68, 68, 0.3)';
-      errEl.style.color = '#ef4444';
-    }
-  });
-  
-  // Prepara select de câmeras
-  const select = document.getElementById('scanner-camera-select');
-  if(select) {
-    select.innerHTML = '<option value="">Buscando câmera...</option>';
-  }
-
-  // Popula o datalist de SELBs com todos os SELBs cadastrados no banco
-  const dl = document.getElementById('scanner-selb-list');
-  if(dl){
-    dl.innerHTML = '';
-    const keys = Object.keys(equipamentos || {}).sort();
-    keys.forEach(k => {
-      const option = document.createElement('option');
-      option.value = k;
-      option.textContent = equipamentos[k] || '';
-      dl.appendChild(option);
-    });
-  }
-  
-  // Inicia a câmera automaticamente ao abrir a aba
-  await scannerStartCamera();
-}
-
-// Inicia/Para câmera
-function scannerToggleCamera(){
-  if(scannerStream) {
-    scannerStopCamera();
-  } else {
-    scannerStartCamera();
-  }
-}
-
-// Para a câmera e limpa o intervalo de escaneamento automático
-function scannerStopCamera(){
-  if(scannerBarcodeInterval){
-    clearInterval(scannerBarcodeInterval);
-    scannerBarcodeInterval = null;
-  }
-  if(scannerOcrInterval){
-    clearInterval(scannerOcrInterval);
-    scannerOcrInterval = null;
-  }
-  ocrRunning = false;
-  barcodeLoopRunning = false;
-  ocrLoopRunning = false;
-
-  if(scannerStream){
-    scannerStream.getTracks().forEach(track => track.stop());
-    scannerStream = null;
-  }
-  const video = document.getElementById('scanner-video');
-  if(video) video.srcObject = null;
-  
-  const ph = document.getElementById('scanner-video-placeholder');
-  if(ph) ph.style.display = 'flex';
-  
-  const overlay = document.getElementById('scanner-target-overlay');
-  if(overlay) overlay.style.display = 'none';
-
-  const btnToggle = document.getElementById('btn-scanner-toggle');
-  if(btnToggle) {
-    btnToggle.textContent = '📷 Iniciar Câmera';
-    btnToggle.className = 'btn bg';
-  }
-
-  const btnCapture = document.getElementById('btn-scanner-capture');
-  if(btnCapture) btnCapture.disabled = true;
-}
-
-// Inicia a câmera e depois popula o dropdown de câmeras e inicia o loop automático
-async function scannerStartCamera(){
-  scannerStopCamera();
-  
-  const video = document.getElementById('scanner-video');
-  const select = document.getElementById('scanner-camera-select');
-  const ph = document.getElementById('scanner-video-placeholder');
-  const overlay = document.getElementById('scanner-target-overlay');
-  if(!video) return;
-
-  const deviceId = select ? select.value : '';
-  const constraints = {
-    video: deviceId ? { deviceId: { exact: deviceId } } : { facingMode: 'environment' }
-  };
-
-  try {
-    scannerStream = await navigator.mediaDevices.getUserMedia(constraints);
-    video.srcObject = scannerStream;
-    
-    if(ph) ph.style.display = 'none';
-    if(overlay) overlay.style.display = 'block';
-
-    const btnToggle = document.getElementById('btn-scanner-toggle');
-    if(btnToggle) {
-      btnToggle.textContent = '🛑 Parar Câmera';
-      btnToggle.className = 'btn bd'; // Botão vermelho de parada
-    }
-
-    const btnCapture = document.getElementById('btn-scanner-capture');
-    if(btnCapture) btnCapture.disabled = false;
-
-    // Popula o dropdown de câmeras se necessário (ex: na primeira execução)
-    if(select && (select.innerHTML.includes('Buscando') || select.innerHTML === '')) {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const videoDevices = devices.filter(d => d.kind === 'videoinput');
-      
-      select.innerHTML = '';
-      if(videoDevices.length === 0) {
-        select.innerHTML = '<option value="">Nenhuma câmera detectada</option>';
-      } else {
-        videoDevices.forEach((device, index) => {
-          const option = document.createElement('option');
-          option.value = device.deviceId;
-          option.textContent = device.label || `Câmera ${index + 1}`;
-          
-          // Marca como selecionada a câmera atualmente ativa no stream
-          const currentTrack = scannerStream.getVideoTracks()[0];
-          const settings = currentTrack ? currentTrack.getSettings() : null;
-          if(settings && settings.deviceId === device.deviceId) {
-            option.selected = true;
-          }
-          select.appendChild(option);
-        });
-      }
-    }
-
-    // Inicia loops de escaneamento automático em tempo real
-    scannerBarcodeInterval = setInterval(scannerBarcodeLoop, 150); // Leitura ultra-rápida de código de barras
-    scannerOcrInterval = setInterval(scannerOcrLoop, 2500);       // Leitura de texto (OCR) secundária
-  } catch(e) {
-    console.error("Erro ao iniciar câmera:", e);
-    // Se falhou por constraints estritas com deviceId, tenta fallback genérico
-    if(deviceId) {
-      if(select) select.value = '';
-      await scannerStartCamera();
-    } else {
-      if(select) select.innerHTML = '<option value="">Sem acesso à câmera</option>';
-      alert('Não foi possível acessar a câmera. Certifique-se de que deu permissões de câmera no navegador.');
-    }
-  }
-}
-
-// Inicialização do leitor de códigos de barra ZXing para navegador
-let zxingReader = null;
-try {
-  if (typeof ZXing !== 'undefined') {
-    // Restringe busca a formatos específicos de código de barras para otimizar velocidade
-    const hints = new Map();
-    const formats = [
-      ZXing.BarcodeFormat.CODE_128,
-      ZXing.BarcodeFormat.CODE_39,
-      ZXing.BarcodeFormat.ITF,
-      ZXing.BarcodeFormat.EAN_13
-    ];
-    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, formats);
-    // BrowserMultiFormatReader é otimizado para câmeras e canvas no navegador
-    zxingReader = new ZXing.BrowserMultiFormatReader(hints);
-  }
-} catch(e) {
-  console.warn("Falha ao instanciar ZXing BrowserMultiFormatReader:", e);
-}
-
-// Inicialização do BarcodeDetector nativo do navegador (se disponível)
-let nativeBarcodeDetector = null;
-if ('BarcodeDetector' in window) {
-  try {
-    nativeBarcodeDetector = new BarcodeDetector({ formats: ['code_128', 'code_39', 'itf', 'ean_13'] });
-  } catch(e) {
-    console.warn("BarcodeDetector nativo indisponível ou formatos não suportados:", e);
-  }
-}
-
-// Valida se o texto lido/escaneado corresponde a um SELB cadastrado no banco (ignorando diferenças de formato/prefixo)
-function extractAndValidateSelb(str) {
-  if (!str) return null;
-  
-  // Limpa caracteres mantendo letras, números, espaços e hífens
-  const cleanStr = str.toUpperCase().replace(/[^A-Z0-9\s-]/g, ' ').trim();
-  
-  // 1. Tenta correspondência direta ou por código normalizado
-  const normScanned = normalizeSelbCode(cleanStr);
-  if (!normScanned) return null;
-
-  const dbKeys = Object.keys(equipamentos || {});
-  
-  // Primeiro tenta match exato da chave normalizada
-  for (const k of dbKeys) {
-    if (normalizeSelbCode(k) === normScanned) {
-      return k; // Retorna a chave original exata conforme cadastrada no banco (ex: "SELB - 7SM2")
-    }
-  }
-
-  // 2. Tenta correspondência quebrando a string em palavras
-  const words = cleanStr.split(/\s+/);
-  for (const word of words) {
-    if (word.length >= 4) {
-      const normWord = normalizeSelbCode(word);
-      for (const k of dbKeys) {
-        if (normalizeSelbCode(k) === normWord) {
-          return k; // Retorna a chave original cadastrada
-        }
-      }
-    }
-  }
-
-  // 3. Verifica se alguma chave normalizada está contida na string escaneada
-  for (const k of dbKeys) {
-    const normKey = normalizeSelbCode(k);
-    if (normKey && normKey.length >= 4 && normScanned.includes(normKey)) {
-      return k;
-    }
-  }
-
-  return null;
-}
-
-// Loop Rápido (150ms): Focado exclusivamente em código de barras (processamento ultrarrápido)
-async function scannerBarcodeLoop() {
-  if (barcodeLoopRunning || !scannerStream) return;
-  barcodeLoopRunning = true;
-  
-  try {
-    const video = document.getElementById('scanner-video');
-    const canvas = document.getElementById('scanner-canvas');
-    if (!video || !canvas) return;
-
-    const ctx = canvas.getContext('2d');
-    
-    // Mantém a proporção da imagem limitando a dimensão máxima em 640px
-    let w = video.videoWidth || 640;
-    let h = video.videoHeight || 480;
-    const maxDim = 640;
-    if (w > maxDim || h > maxDim) {
-      if (w > h) {
-        h = Math.round((h * maxDim) / w);
-        w = maxDim;
-      } else {
-        w = Math.round((w * maxDim) / h);
-        h = maxDim;
-      }
-    }
-    
-    canvas.width = w;
-    canvas.height = h;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-    let detectedSelb = null;
-
-    // 1. Tenta decodificador nativo (hardware acelerado)
-    if (nativeBarcodeDetector) {
-      try {
-        const barcodes = await nativeBarcodeDetector.detect(video);
-        if (barcodes && barcodes.length > 0) {
-          for (const barcode of barcodes) {
-            const validated = extractAndValidateSelb(barcode.rawValue);
-            if (validated) {
-              detectedSelb = validated;
-              break;
-            }
-          }
-        }
-      } catch(e) {
-        // Ignora erro silenciado do detector nativo
-      }
-    }
-
-    // 2. Tenta ZXing MultiFormat Reader (altamente preciso)
-    if (!detectedSelb && zxingReader) {
-      try {
-        const result = await zxingReader.decodeFromCanvas(canvas);
-        if (result && result.text) {
-          const validated = extractAndValidateSelb(result.text);
-          if (validated) {
-            detectedSelb = validated;
-          }
-        }
-      } catch(e) {
-        // O ZXing gera erro quando não há código de barras na imagem do canvas, o que é esperado
-      }
-    }
-
-    // Se detectou, para a câmera e preenche imediatamente!
-    if (detectedSelb) {
-      scannerTriggerSuccess(detectedSelb);
-    }
-  } finally {
-    barcodeLoopRunning = false;
-  }
-}
-
-// Loop Lento (2500ms): Focado no texto escrito (OCR - pesado)
-async function scannerOcrLoop() {
-  if (ocrLoopRunning || ocrRunning || !scannerStream) return;
-  ocrLoopRunning = true;
-  ocrRunning = true;
-  
-  try {
-    const video = document.getElementById('scanner-video');
-    const canvas = document.getElementById('scanner-canvas');
-    if (!video || !canvas) {
-      ocrLoopRunning = false;
-      ocrRunning = false;
-      return;
-    }
-
-    const ctx = canvas.getContext('2d');
-    
-    // Mantém a proporção da imagem limitando a dimensão máxima em 640px
-    let w = video.videoWidth || 640;
-    let h = video.videoHeight || 480;
-    const maxDim = 640;
-    if (w > maxDim || h > maxDim) {
-      if (w > h) {
-        h = Math.round((h * maxDim) / w);
-        w = maxDim;
-      } else {
-        w = Math.round((w * maxDim) / h);
-        h = maxDim;
-      }
-    }
-    
-    canvas.width = w;
-    canvas.height = h;
-    
-    // Filtros de imagem para o OCR
-    try {
-      ctx.filter = 'grayscale(100%) contrast(160%)';
-    } catch(e) {}
-    
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-    const dataURL = canvas.toDataURL('image/jpeg', 0.7);
-    
-    // Utiliza 'eng' para evitar downloads lentos de pacotes de tradução em redes móveis
-    Tesseract.recognize(
-      dataURL,
-      'eng',
-      { 
-        logger: () => {},
-        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- '
-      }
-    ).then(({ data: { text } }) => {
-      ocrLoopRunning = false;
-      ocrRunning = false;
-      const validated = extractAndValidateSelb(text);
-      if (validated) {
-        scannerTriggerSuccess(validated);
-      }
-    }).catch(err => {
-      ocrLoopRunning = false;
-      ocrRunning = false;
-      console.warn("Erro no loop secundário do OCR:", err);
-    });
-  } catch(e) {
-    ocrLoopRunning = false;
-    ocrRunning = false;
-    console.warn("Erro na preparação do OCR loop:", e);
-  }
-}
-
-// Executa ações de sucesso quando o SELB é reconhecido
-function scannerTriggerSuccess(detectedSelb) {
-  const selbField = document.getElementById('scanner-field-selb');
-  if(selbField) selbField.value = detectedSelb;
-  
-  // Auto-preenche informações do equipamento
-  scannerOnSelbInput();
-  
-  // Feedback sonoro (beep)
-  playScannerBeep();
-  
-  // Para a câmera
-  scannerStopCamera();
-  
-  const errEl = document.getElementById('scanner-err-msg');
-  if(errEl) {
-    errEl.textContent = `✅ SELB "${detectedSelb}" detectado com sucesso! Insira o contador manualmente abaixo.`;
-    errEl.style.display = 'block';
-    errEl.style.background = 'rgba(74, 222, 128, 0.1)';
-    errEl.style.borderColor = 'rgba(74, 222, 128, 0.3)';
-    errEl.style.color = '#4ade80';
-  }
-
-  const contadorField = document.getElementById('scanner-field-contador-pb');
-  if(contadorField) {
-    contadorField.value = '';
-    const colorField = document.getElementById('scanner-field-contador-color');
-    if(colorField) colorField.value = '';
-    setTimeout(() => {
-      contadorField.focus();
-      // Rola a página suavemente até o campo do contador
-      contadorField.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 100);
-  }
-}
-
-// Captura foto do stream
-// Captura foto do stream
-async function scannerCapturePhoto(){
-  const video = document.getElementById('scanner-video');
-  const canvas = document.getElementById('scanner-canvas');
-  if(!video || !canvas || !scannerStream) return;
-
-  const ctx = canvas.getContext('2d');
-  canvas.width = video.videoWidth || 640;
-  canvas.height = video.videoHeight || 480;
-  
-  // Desenha o frame atual da câmera no canvas
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-  
-  // Para a câmera
-  scannerStopCamera();
-  
-  // Tenta decodificar código de barras da foto capturada antes de iniciar o pesado OCR
-  let detectedSelb = null;
-  if (zxingReader) {
-    try {
-      if (typeof zxingReader.decodeFromCanvas === 'function') {
-        const result = await zxingReader.decodeFromCanvas(canvas);
-        if (result && result.text) {
-          detectedSelb = extractAndValidateSelb(result.text);
-        }
-      }
-    } catch(e) {}
-
-    if (!detectedSelb) {
-      try {
-        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const luminanceSource = new ZXing.RGBLuminanceSource(canvas.width, canvas.height, imgData.data);
-        const hybridBinarizer = new ZXing.HybridBinarizer(luminanceSource);
-        const binaryBitmap = new ZXing.BinaryBitmap(hybridBinarizer);
-        
-        let result = null;
-        if (typeof zxingReader.decode === 'function') {
-          result = zxingReader.decode(binaryBitmap);
-        } else {
-          const reader = new ZXing.MultiFormatReader();
-          result = reader.decode(binaryBitmap);
-        }
-        if (result && result.text) {
-          detectedSelb = extractAndValidateSelb(result.text);
-        }
-      } catch(e) {}
-    }
-  }
-
-  if (detectedSelb) {
-    scannerTriggerSuccess(detectedSelb);
-    return;
-  }
-  
-  // Fallback: Roda o OCR na imagem capturada
-  const dataURL = canvas.toDataURL('image/jpeg');
-  scannerRunOCR(dataURL);
-}
-
-// Trata arquivo de imagem selecionado manualmente
-function scannerOnFileSelect(input){
-  if(input.files && input.files[0]){
-    const reader = new FileReader();
-    reader.onload = function(e){
-      scannerRunOCR(e.target.result);
-    };
-    reader.readAsDataURL(input.files[0]);
-  }
-}
-
-// Roda o motor Tesseract.js OCR
-function scannerRunOCR(imageSrc){
-  const progressCard = document.getElementById('scanner-progress-card');
-  const pStatus = document.getElementById('scanner-progress-status');
-  const pBar = document.getElementById('scanner-progress-bar');
-  const pPct = document.getElementById('scanner-progress-pct');
-  const submitBtn = document.getElementById('btn-scanner-submit');
-
-  if(progressCard) progressCard.style.display = 'flex';
-  if(pStatus) pStatus.textContent = 'Inicializando OCR...';
-  if(pBar) pBar.style.width = '0%';
-  if(pPct) pPct.textContent = '0%';
-  if(submitBtn) submitBtn.disabled = true;
-
-  // Se Tesseract não estiver disponível
-  if(typeof Tesseract === 'undefined') {
-    if(pStatus) pStatus.textContent = '⚠️ Biblioteca OCR indisponível (offline ou bloqueada). Por favor, preencha manualmente.';
-    if(pPct) pPct.textContent = 'Erro';
-    return;
-  }
-
-  // Utilizamos o dicionário de inglês ('eng') por ser nativo da biblioteca Tesseract.js,
-  // eliminando downloads de rede pesados e falhas sob conexões móveis (3G/4G/5G).
-  Tesseract.recognize(
-    imageSrc,
-    'eng',
-    {
-      logger: m => {
-        if(m.status === 'recognizing text') {
-          const pct = Math.round(m.progress * 100);
-          if(pStatus) pStatus.textContent = 'Extraindo texto...';
-          if(pBar) pBar.style.width = `${pct}%`;
-          if(pPct) pPct.textContent = `${pct}%`;
-        }
-      }
-    }
-  ).then(({ data: { text } }) => {
-    if(progressCard) progressCard.style.display = 'none';
-    
-    // Mostra texto bruto extraído
-    const rawBox = document.getElementById('scanner-raw-text');
-    if(rawBox) rawBox.value = text;
-
-    // Processa o texto com Regex para encontrar SELB, Contador e Série
-    scannerParseAndFill(text);
-  }).catch(err => {
-    console.error("Erro no OCR:", err);
-    if(pStatus) pStatus.textContent = '❌ Erro ao analisar imagem. Tente novamente.';
-    if(pPct) pPct.textContent = 'Falhou';
-  });
-}
-
-// Analisa e preenche os campos com base no texto do OCR (Foco exclusivo em ler o SELB físico na etiqueta)
-function scannerParseAndFill(text){
-  const errEl = document.getElementById('scanner-err-msg');
-  if(errEl) {
-    errEl.style.display = 'none';
-    errEl.textContent = '';
-  }
-
-  // Tenta identificar o SELB a partir do padrão "SELB - XXXX", "SELB XXXX" ou palavras avulsas de 4 caracteres
-  let detectedSelb = '';
-  const textUpper = text.toUpperCase();
-
-  // Estratégia A: Procura pelo padrão SELB - XXXX ou SELB XXXX (como nas etiquetas verdes)
-  const selbLabelMatch = textUpper.match(/SELB\s*[-–]?\s*([A-Z0-9]{4})\b/);
-  if(selbLabelMatch) {
-    detectedSelb = selbLabelMatch[1];
-  } else {
-    // Estratégia B: procura palavras de 4 caracteres contidas no nosso banco de equipamentos
-    const words = textUpper.replace(/[^A-Z0-9\s]/g, ' ').split(/\s+/);
-    for(const word of words) {
-      if(word.length === 4) {
-        if(getEquipName(word)) {
-          detectedSelb = word;
-          break;
-        }
-      }
-    }
-  }
-
-  const selbField = document.getElementById('scanner-field-selb');
-  const contadorField = document.getElementById('scanner-field-contador-pb');
-
-  if(detectedSelb) {
-    if(selbField) {
-      selbField.value = detectedSelb;
-    }
-    
-    // Atualiza modelo, serie e sku baseados no SELB
-    scannerOnSelbInput();
-    
-    // Emite som de bip de sucesso (feedback imediato ao operador)
-    playScannerBeep();
-
-    // Limpa o contador anterior para garantir inserção nova
-    if(contadorField) {
-      contadorField.value = '';
-      const colorField = document.getElementById('scanner-field-contador-color');
-      if(colorField) colorField.value = '';
-      setTimeout(() => {
-        contadorField.focus();
-      }, 100);
-    }
-
-    if(errEl) {
-      errEl.textContent = `✅ SELB "${detectedSelb}" identificado! Insira o contador manualmente abaixo.`;
-      errEl.style.display = 'block';
-      errEl.style.background = 'rgba(74, 222, 128, 0.1)';
-      errEl.style.borderColor = 'rgba(74, 222, 128, 0.3)';
-      errEl.style.color = '#4ade80';
-    }
-  } else {
-    if(errEl) {
-      errEl.textContent = `⚠️ Não foi possível identificar o SELB na etiqueta física. Por favor, tente novamente ou selecione manualmente na lista.`;
-      errEl.style.display = 'block';
-      errEl.style.background = 'rgba(245, 158, 11, 0.1)';
-      errEl.style.borderColor = 'rgba(245, 158, 11, 0.3)';
-      errEl.style.color = '#f59e0b';
-    }
-  }
-}
-
-// Emite som de bip (Web Audio API)
-function playScannerBeep() {
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(1000, ctx.currentTime); // 1000Hz (som clássico de bip de leitor)
-    
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.15); // Fade out suave
-    
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    
-    osc.start();
-    osc.stop(ctx.currentTime + 0.15);
-  } catch(e) {
-    console.warn("AudioContext bloqueado ou não suportado:", e);
-  }
-}
-
-// Autofill complementar a partir do banco de dados quando digita ou acha o SELB
-function scannerOnSelbInput(){
-  const selb = (document.getElementById('scanner-field-selb')?.value || '').toUpperCase().trim();
-  const equipEl       = document.getElementById('scanner-field-equip');
-  const serieEl       = document.getElementById('scanner-field-serie');
-  const skuEl         = document.getElementById('scanner-field-sku');
-  const unitizadorEl  = document.getElementById('scanner-field-unitizador');
-  const submitBtn     = document.getElementById('btn-scanner-submit');
-
-  if(!equipEl) return;
-
-  if(!selb){
-    equipEl.value = ''; equipEl.style.color = 'var(--muted)';
-    if(serieEl){ serieEl.value = ''; serieEl.style.color = 'var(--muted)'; }
-    if(skuEl){ skuEl.value = ''; skuEl.style.color = 'var(--muted)'; }
-    if(unitizadorEl){ unitizadorEl.value = ''; unitizadorEl.style.color = 'var(--muted)'; }
-    if(submitBtn) submitBtn.disabled = true;
-    return;
-  }
-
-  // Busca nome no banco de equipamentos
-  const dictNome       = getEquipName(selb);
-  const dictSerie      = getEquipSerie(selb);
-  const dictSku        = getEquipSku(selb);
-  const dictUnitizador = getEquipUnitizador(selb);
-  let match = null;
-
-  if(dictNome){
-    equipEl.value = dictNome;
-    equipEl.style.color = 'var(--text)';
-  } else {
-    // Fallback: busca no histórico
-    const allRecs = [...(history || []), ...(_consultaRecords || [])];
-    match = allRecs.find(h => (h.selb||'').toUpperCase() === selb);
-    if(match && match.equipamento){
-      equipEl.value = match.equipamento;
-      equipEl.style.color = 'var(--text)';
-    } else {
-      equipEl.value = 'Modelo não localizado no banco';
-      equipEl.style.color = 'var(--warn)';
-    }
-  }
-
-  let finalSerie = dictSerie;
-  if(!finalSerie){
-    const allRecs = [...(history || []), ...(_consultaRecords || [])];
-    const histMatch = allRecs.find(h => (h.selb||'').toUpperCase() === selb);
-    if(histMatch && histMatch.serie) finalSerie = histMatch.serie;
-  }
-  if(serieEl && finalSerie){
-    serieEl.value = finalSerie;
-    serieEl.style.color = 'var(--text)';
-  }
-
-  let finalSku = dictSku;
-  if(!finalSku){
-    const allRecs = [...(history || []), ...(_consultaRecords || [])];
-    const histMatch = allRecs.find(h => (h.selb||'').toUpperCase() === selb);
-    if(histMatch && histMatch.sku) finalSku = histMatch.sku;
-  }
-  if(skuEl && finalSku){
-    skuEl.value = finalSku;
-    skuEl.style.color = 'var(--text)';
-  }
-
-  // Preenche Unitizador
-  if(unitizadorEl){
-    if(dictUnitizador){
-      unitizadorEl.value = dictUnitizador;
-      unitizadorEl.style.color = 'var(--purple)';
-    } else {
-      unitizadorEl.value = '';
-      unitizadorEl.style.color = 'var(--muted)';
-    }
-  }
-
-  // Libera botão se tiver os campos necessários
-  if(submitBtn) submitBtn.disabled = false;
-}
-
-// Salva o registro lido no banco de qualidade
-async function scannerSaveRecord(){
-  const selb     = (document.getElementById('scanner-field-selb')?.value || '').toUpperCase().trim();
-  const contador_pb = (document.getElementById('scanner-field-contador-pb')?.value || '').trim();
-  const contador_color = (document.getElementById('scanner-field-contador-color')?.value || '').trim();
-  const equip    = (document.getElementById('scanner-field-equip')?.value || '').trim();
-  const serie    = (document.getElementById('scanner-field-serie')?.value || '').trim();
-  const sku      = (document.getElementById('scanner-field-sku')?.value || '').trim();
-  const obs      = (document.getElementById('scanner-field-obs')?.value || '').trim();
-  const errEl    = document.getElementById('scanner-err-msg');
-  const submitBtn = document.getElementById('btn-scanner-submit');
-
-  if(!selb){
-    if(errEl) { errEl.textContent = '⚠️ Informe ou verifique o SELB.'; errEl.style.display = 'block'; }
-    return;
-  }
-  if(!getEquipName(selb)){
-    if(errEl) { errEl.textContent = '⚠️ SELB "' + selb + '" não encontrado no sistema. Verifique se a planilha de equipamentos foi importada.'; errEl.style.display = 'block'; }
-    return;
-  }
-  if(contador_pb === '' || isNaN(Number(contador_pb)) || Number(contador_pb) < 0){
-    if(errEl) { errEl.textContent = '⚠️ Informe um contador PB válido (número ≥ 0).'; errEl.style.display = 'block'; }
-    return;
-  }
-  if(contador_color !== '' && (isNaN(Number(contador_color)) || Number(contador_color) < 0)){
-    if(errEl) { errEl.textContent = '⚠️ Informe um contador Color válido (número ≥ 0).'; errEl.style.display = 'block'; }
-    return;
-  }
-
-  const now = new Date();
-  const todayStr = now.toLocaleDateString('pt-BR');
-  
-  // Valida duplicidade (exceto AUDITORIA, que pode repetir)
-  const isAuditoria = (obs || '').toUpperCase() === 'AUDITORIA';
-  const isDuplicate = !isAuditoria && Object.values(_qualRegistros || {}).some(r =>
-    (r.selb || '').toUpperCase().trim() === selb && r.data === todayStr
-  );
-
-  if(isDuplicate){
-    if(errEl) { errEl.textContent = `⚠️ O SELB "${selb}" já foi registrado hoje (${todayStr}).`; errEl.style.display = 'block'; }
-    return;
-  }
-
-  if(errEl) errEl.style.display = 'none';
-  
-  const registro = {
-    selb,
-    equipamento : equip || '—',
-    serie       : serie || '',
-    sku         : sku || '',
-    contador_pb : Number(contador_pb),
-    contador    : Number(contador_pb), // retrocompatibilidade
-    contador_color : contador_color !== '' ? Number(contador_color) : null,
-    obs         : obs || 'Lido via câmera OCR',
-    responsavel : currentUser ? currentUser.name : 'Desconhecido',
-    uid         : currentUser ? currentUser.id : '',
-    ts          : now.getTime(),
-    data        : todayStr,
-    hora        : now.toLocaleTimeString('pt-BR'),
-    dateKey     : now.toDateString().replace(/ /g,'_'),
-    teve_checklist: !!(equip && typeof fluxolabModeloTemChecklist === 'function' && fluxolabModeloTemChecklist(equip)),
-  };
-
-  try {
-    if(submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Registrando...'; }
-    const _qrSc = { id: _genUuid(), selb: registro.selb||null, equipamento: registro.equipamento||null, serie: registro.serie||null, sku: registro.sku||null, contador_pb: registro.contador_pb??null, contador_color: registro.contador_color??null, obs: registro.obs||null, responsavel: registro.responsavel||null, uid: registro.uid||null, ts: registro.ts||Date.now(), date_key: registro.dateKey||null, raw: registro };
-    const { error: _eQRS } = await _supaAuthed().from('qualidade_registros').insert(_qrSc);
-    if(_eQRS) throw _eQRS;
-
-    // FluxoLAB: registrar via scanner também move SELB de QUALIDADE → LIBERADAS
-    if(selb){
-      fluxolabFinalizarSelb(selb, 'QUALIDADE', 'ok').catch(e => console.warn('[FluxoLAB] Erro ao mover SELB para LIBERADAS (scanner):', e));
-    }
-
-    // FluxoLAB: modelo aprovado na Qualidade — abate 1 checklist pendente das
-    // tabelas de Pendências Mistas/Complexas (fica vermelho/"SEM CHECKLIST" ao chegar a 0).
-    {
-      const modeloAprovado = registro.equipamento || (typeof getEquipName === 'function' ? getEquipName(selb) : '');
-      if(modeloAprovado && typeof fluxolabConsumirChecklistPorModelo === 'function'){
-        fluxolabConsumirChecklistPorModelo(modeloAprovado, { selb }).catch(()=>{});
-      }
-    }
-
-    alert(`🎉 Registro salvo com sucesso!\nSELB: ${selb}\nContador: ${contador}`);
-    scannerResetAll();
-  } catch(e) {
-    if(errEl) { errEl.textContent = 'Erro ao salvar: ' + e.message; errEl.style.display = 'block'; }
-    if(submitBtn) { submitBtn.disabled = false; submitBtn.textContent = '💾 Registrar na Qualidade'; }
-  }
-}
-
-// Reseta tela de scanner
-function scannerResetAll(){
-  scannerStopCamera();
-  
-  // Exibe o painel de câmera novamente
-  const cameraPanel = document.getElementById('scanner-camera-panel');
-  if(cameraPanel) {
-    cameraPanel.style.display = 'flex';
-  }
-  
-  document.getElementById('scanner-field-selb').value = '';
-  document.getElementById('scanner-field-contador-pb').value = '';
-  document.getElementById('scanner-field-contador-color').value = '';
-  document.getElementById('scanner-field-equip').value = '';
-  document.getElementById('scanner-field-serie').value = '';
-  document.getElementById('scanner-field-sku').value = '';
-  const _uEl = document.getElementById('scanner-field-unitizador');
-  if(_uEl) _uEl.value = '';
-  document.getElementById('scanner-field-obs').value = '';
-  
-  const errEl = document.getElementById('scanner-err-msg');
-  if(errEl) errEl.style.display = 'none';
-
-  const rawBox = document.getElementById('scanner-raw-text');
-  if(rawBox) rawBox.value = '';
-
-  const pCard = document.getElementById('scanner-progress-card');
-  if(pCard) pCard.style.display = 'none';
-
-  const submitBtn = document.getElementById('btn-scanner-submit');
-  if(submitBtn) {
-    submitBtn.disabled = true;
-    submitBtn.textContent = '💾 Registrar na Qualidade';
-  }
-}
-
-
 // ════════════════════════════════════════════════════════════════
 // PERMISSÕES DE ABAS POR SETOR
 // Salvo em /config/sectorTabPerms no Realtime Database.
@@ -27167,7 +26316,6 @@ const TAB_DEFS = [
   { key:'gaiola-lab',   id:'tab-gaiola-lab',   label:'Qualidade' },
   { key:'perdidas',     id:'tab-perdidas',     label:'Máquinas Perdidas' },
   { key:'garantia',     id:'tab-garantia',     label:'Garantia' },
-  { key:'scanner',      id:'tab-scanner',      label:'Leitor OCR' },
   { key:'fluxolab',     id:'tab-fluxolab',     label:'FluxoLAB' },
   { key:'equip',        id:'tab-equip',        label:'Equipamentos' },
   { key:'bip-mobile',   id:'tab-bip-mobile',   label:'Bip Mobile' },
@@ -27195,7 +26343,6 @@ function defaultPermsForSector(sector){
       'gaiola-lab':   false,
       'perdidas':     false,
       'garantia':     false,
-      'scanner':      false,
       'fluxolab':     true,
       'equip':        false,
       'bip-mobile':   false,
@@ -27211,7 +26358,6 @@ function defaultPermsForSector(sector){
     'gaiola-lab':   !isDisplay,
     'perdidas':     !isDesMem && !isDisplay,
     'garantia':     !isDisplay && !isDesMem,
-    'scanner':      !isDisplay,
     'fluxolab':     true,
     'equip':        sector==='PCP',
     'bip-mobile':   sector==='PCP',
@@ -34514,13 +33660,16 @@ window._bucketByAge = function(ageMs){
 window._bolsaoDragStart = function(ev, groupKey){
   try { ev.dataTransfer.setData('text/plain', groupKey); ev.dataTransfer.effectAllowed='move'; } catch(e){}
   ev.currentTarget && ev.currentTarget.classList.add('drag-ghost');
+  document.body && document.body.classList.add('bolsao-dragging');
 };
 window._bolsaoDragEnd = function(ev){
   ev.currentTarget && ev.currentTarget.classList.remove('drag-ghost');
+  document.body && document.body.classList.remove('bolsao-dragging');
 };
 window._bolsaoDragOver = function(ev){ ev.preventDefault(); try{ ev.dataTransfer.dropEffect='move'; }catch(e){} };
 window._bolsaoDrop = function(ev, targetBolsao){
   ev.preventDefault();
+  document.body && document.body.classList.remove('bolsao-dragging');
   var groupKey = ev.dataTransfer.getData('text/plain');
   if(!groupKey) return;
   window._bolsaoLocks[groupKey] = targetBolsao;
@@ -34535,36 +33684,49 @@ window._bolsaoUnlock = function(groupKey){
   if(document.getElementById('subview-pecas-a')?.style.display !== 'none') window._renderSolicitacoesPanel('pecas-a-solicitacoes-panel','');
 };
 
-// CSS dos bolsões
+// CSS dos bolsões — aproveitamento total até as bordas + colunas vazias compactas
 (function(){
   if(document.getElementById('bolsoes-css')) return;
   var st = document.createElement('style');
   st.id = 'bolsoes-css';
   st.textContent =
-    '.bolsao-grid{display:grid;grid-template-columns:repeat(6,minmax(220px,1fr));gap:12px;overflow-x:auto;padding-bottom:4px;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}'+
-    '.bolsao-col{background:#0e1422;border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:12px;display:flex;flex-direction:column;min-height:200px;transition:all .2s ease;box-shadow:0 4px 15px rgba(0,0,0,.6);-webkit-font-smoothing:antialiased}'+
-    '.bolsao-col.drop-hover{background:#111a2d;border-color:rgba(0,229,255,.6);box-shadow:0 0 12px rgba(0,229,255,.25)}'+
-    '.bolsao-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 4px 12px;border-bottom:1px solid rgba(255,255,255,.1);margin-bottom:12px}'+
-    '.bolsao-title{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:800;text-transform:uppercase;letter-spacing:0.8px;color:#3dd68c;-webkit-font-smoothing:antialiased}'+
-    '.bolsao-count{background:#000000;border:1px solid rgba(0,229,255,.4);border-radius:6px;font-size:12px;font-weight:800;padding:3px 8px;color:#ffffff}'+
-    '.bolsao-list{display:flex;flex-direction:column;gap:10px;max-height:820px;overflow-y:auto;padding-right:6px;scrollbar-width:thin}'+
-    '.bolsao-list::-webkit-scrollbar{width:6px}'+
-    '.bolsao-list::-webkit-scrollbar-thumb{background:rgba(255,255,255,.3);border-radius:3px}'+
-    '.bolsao-card{background:#151c2c;border:1px solid rgba(0,229,255,.35);border-left:4px solid #00e5ff;border-radius:10px;padding:14px;cursor:grab;transition:all .15s ease;box-shadow:0 2px 8px rgba(0,0,0,.6);-webkit-font-smoothing:antialiased;transform:translateZ(0)}'+
+    '@media (min-width:769px){'+
+      '#view-pecas{padding:12px 8px 20px !important}'+
+      '#pecas-solicitacoes-panel,#pecas-a-solicitacoes-panel{padding:10px 10px 12px !important;border-radius:11px !important}'+
+    '}'+
+    '.bolsao-grid{display:flex;flex-flow:row nowrap;align-items:stretch;gap:8px;width:100%;overflow-x:auto;padding-bottom:4px;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.35) rgba(255,255,255,.03);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}'+
+    '.bolsao-grid::-webkit-scrollbar{height:6px}'+
+    '.bolsao-grid::-webkit-scrollbar-track{background:rgba(255,255,255,.03);border-radius:3px}'+
+    '.bolsao-grid::-webkit-scrollbar-thumb{background:rgba(148,163,184,.32);border-radius:3px}'+
+    '.bolsao-col{flex:1 1 280px;min-width:248px;container-type:inline-size;background:#0e1422;border:1px solid rgba(255,255,255,.1);border-radius:11px;padding:9px 8px 10px;display:flex;flex-direction:column;min-height:200px;transition:border-color .18s ease,background .18s ease,box-shadow .18s ease;box-shadow:0 4px 15px rgba(0,0,0,.55);-webkit-font-smoothing:antialiased}'+
+    '.bolsao-col.bolsao-col-empty{flex:0 1 126px;min-width:106px;max-width:138px;padding:8px 6px;opacity:.85}'+
+    '.bolsao-grid.all-empty .bolsao-col.bolsao-col-empty{flex:1 1 0;min-width:140px;max-width:none;padding:9px 8px 10px;opacity:1}'+
+    'body.bolsao-dragging .bolsao-col.bolsao-col-empty{border-style:dashed;border-color:rgba(0,229,255,.45);opacity:1}'+
+    '.bolsao-col.drop-hover{background:#111a2d;border-color:rgba(0,229,255,.75)!important;box-shadow:0 0 14px rgba(0,229,255,.3);opacity:1}'+
+    '.bolsao-head{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:2px 2px 9px;border-bottom:1px solid rgba(255,255,255,.09);margin-bottom:8px;min-height:30px}'+
+    '.bolsao-title{display:flex;align-items:center;gap:5px;font-size:12.5px;font-weight:800;text-transform:uppercase;letter-spacing:0.4px;color:#3dd68c;line-height:1.15;min-width:0;-webkit-font-smoothing:antialiased}'+
+    '.bolsao-col-empty .bolsao-title{font-size:10.5px;letter-spacing:0.15px;gap:4px}'+
+    '.bolsao-col-empty .bolsao-count{font-size:10px;padding:1px 6px}'+
+    '.bolsao-count{background:#070b14;border:1px solid rgba(0,229,255,.38);border-radius:6px;font-size:11px;font-weight:800;padding:2px 7px;color:#ffffff;white-space:nowrap;flex-shrink:0}'+
+    '.bolsao-list{display:flex;flex-direction:column;gap:8px;max-height:max(540px,calc(100vh - 235px));overflow-y:auto;padding-right:4px;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.36) rgba(255,255,255,.03)}'+
+    '.bolsao-list::-webkit-scrollbar{width:5px}'+
+    '.bolsao-list::-webkit-scrollbar-track{background:rgba(255,255,255,.03);border-radius:3px}'+
+    '.bolsao-list::-webkit-scrollbar-thumb{background:rgba(148,163,184,.36);border-radius:3px}'+
+    '.bolsao-list::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,.58)}'+
+    '@container (min-width:640px){.bolsao-col-has-items .bolsao-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start}}'+
+    '@container (min-width:1020px){.bolsao-col-has-items .bolsao-list{grid-template-columns:repeat(3,minmax(0,1fr))}}'+
+    '.bolsao-card{background:#151c2c;border:1px solid rgba(0,229,255,.32);border-left:4px solid #00e5ff;border-radius:10px;padding:10px 11px;cursor:grab;transition:border-color .15s ease,box-shadow .15s ease;box-shadow:0 2px 8px rgba(0,0,0,.55);min-width:0;overflow-wrap:break-word;-webkit-font-smoothing:antialiased;transform:translateZ(0)}'+
     '.bolsao-card:hover{box-shadow:0 4px 14px rgba(0,0,0,.8), 0 0 10px rgba(0,229,255,.25);border-color:rgba(0,229,255,.7)}'+
-    '.bolsao-card.locked{border-style:solid;border-color:rgba(255,102,0,.7);border-left-color:#ff6600;box-shadow:0 2px 8px rgba(0,0,0,.7), 0 0 10px rgba(255,102,0,.25)}'+
-    '.bolsao-card.locked:hover{border-color:#ff6600;box-shadow:0 4px 14px rgba(0,0,0,.8), 0 0 14px rgba(255,102,0,.4)}'+
-    '.bolsao-card.locked-stock{border-style:solid;border-color:rgba(255,102,0,.7);border-left-color:#ff6600;box-shadow:0 2px 8px rgba(0,0,0,.7), 0 0 10px rgba(255,102,0,.25)}'+
-    '.bolsao-card.locked-stock:hover{border-color:#ff6600;box-shadow:0 4px 14px rgba(0,0,0,.8), 0 0 14px rgba(255,102,0,.4)}'+
-    '.bolsao-card.locked-pedido{border-style:solid;border-color:rgba(255,102,0,.7);border-left-color:#ff6600;box-shadow:0 2px 8px rgba(0,0,0,.7), 0 0 10px rgba(255,102,0,.25)}'+
-    '.bolsao-card.locked-pedido:hover{border-color:#ff6600;box-shadow:0 4px 14px rgba(0,0,0,.8), 0 0 14px rgba(255,102,0,.4)}'+
+    '.bolsao-card.locked,.bolsao-card.locked-stock,.bolsao-card.locked-pedido{border-style:solid;border-color:rgba(255,102,0,.7);border-left-color:#ff6600;box-shadow:0 2px 8px rgba(0,0,0,.7), 0 0 10px rgba(255,102,0,.22)}'+
+    '.bolsao-card.locked:hover,.bolsao-card.locked-stock:hover,.bolsao-card.locked-pedido:hover{border-color:#ff6600;box-shadow:0 4px 14px rgba(0,0,0,.8), 0 0 14px rgba(255,102,0,.4)}'+
     '.bolsao-card.drag-ghost{opacity:.45}'+
-    '.bolsao-lock-btn{background:rgba(255,102,0,.2);border:1px solid #ff6600;border-radius:6px;color:#ff7700;font-size:11px;font-weight:800;padding:4px 8px;cursor:pointer;transition:all .15s;text-transform:uppercase;letter-spacing:0.5px}'+
+    '.bolsao-lock-btn{background:rgba(255,102,0,.18);border:1px solid rgba(255,102,0,.8);border-radius:6px;color:#ff944d;font-size:9.5px;font-weight:800;padding:2px 6px;cursor:pointer;transition:all .15s;text-transform:uppercase;letter-spacing:0.3px;white-space:nowrap;line-height:1.35}'+
     '.bolsao-lock-btn:hover{background:#ff6600;color:#000000}'+
-    '.bolsao-col-stock{background:#0d1320;border:1px dashed rgba(0,229,255,.3)}'+
-    '.bolsao-col-stock.drop-hover{background:#111a2d;border-color:rgba(0,229,255,.6)}'+
-    '.bolsao-col-pedido{background:#0d1320;border:1px dashed rgba(0,229,255,.3)}'+
-    '.bolsao-col-pedido.drop-hover{background:#111a2d;border-color:rgba(0,229,255,.6)}';
+    '.bolsao-col-stock,.bolsao-col-pedido{background:#0d1320;border:1px dashed rgba(0,229,255,.3)}'+
+    '.bolsao-col-stock.drop-hover,.bolsao-col-pedido.drop-hover{background:#111a2d;border-color:rgba(0,229,255,.75)}'+
+    '.bolsao-item-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}'+
+    '.bolsao-card .cod-sugerido-wrap{max-width:100%;margin-left:0!important}'+
+    '@media (max-width:768px){.bolsao-col,.bolsao-col.bolsao-col-empty{flex:0 0 260px;min-width:240px;max-width:none;opacity:1}}';
   document.head.appendChild(st);
 })();
 
@@ -34607,7 +33769,7 @@ window._renderSolicitacoesPanel = function(panelId, q){
       : '';
     var emptyColsHtml = window._BOLSOES_PECAS.map(function(b){
       var colExtraCls = b.colCls ? (' ' + b.colCls) : (b.manual ? ' bolsao-col-stock' : '');
-      return '<div class="bolsao-col'+colExtraCls+'" style="flex:1 1 0;min-width:0;border-top:3px solid '+b.color+';">'
+      return '<div class="bolsao-col bolsao-col-empty'+colExtraCls+'" style="border-top:3px solid '+b.color+';">'
         + '<div class="bolsao-head">'
           + '<div class="bolsao-title" style="color:#3dd68c">'+b.icon+' '+b.label+'</div>'
           + '<span class="bolsao-count">0</span>'
@@ -34617,7 +33779,7 @@ window._renderSolicitacoesPanel = function(panelId, q){
     }).join('');
     var _emptyCollapsed = (function(){ try{ return localStorage.getItem('bolsoes-panel-collapsed-'+panelId)==='1'; }catch(e){ return false; } })();
     panel.innerHTML = ''
-      + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:' + (_emptyCollapsed ? '0' : '12px') + ';flex-wrap:wrap;gap:8px">'
+      + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:' + (_emptyCollapsed ? '0' : '10px') + ';flex-wrap:wrap;gap:8px">'
         + '<div style="display:flex;align-items:center;gap:8px;cursor:pointer" onclick="window._toggleBolsoesPanel(\''+panelId+'\')" title="Recolher/Expandir">'
           + '<span style="font-size:16px">🔔</span>'
           + '<span style="font-size:14px;font-weight:700;color:#3dd68c">Solicitações de Peças Pendentes</span>'
@@ -34634,7 +33796,7 @@ window._renderSolicitacoesPanel = function(panelId, q){
         + '</div>'
       + '</div>'
       + '<div id="bolsoes-body-'+panelId+'" style="' + (_emptyCollapsed ? 'display:none' : '') + '">'
-        + '<div class="bolsao-grid" style="display:flex!important;flex-flow:row nowrap!important;align-items:stretch!important;gap:12px;width:100%!important;overflow-x:auto!important">' + emptyColsHtml + '</div>'
+        + '<div class="bolsao-grid all-empty">' + emptyColsHtml + '</div>'
       + '</div>';
     return;
   }
@@ -34684,7 +33846,7 @@ window._renderSolicitacoesPanel = function(panelId, q){
       ? (targetBolsao && targetBolsao.lockedCls ? (' ' + targetBolsao.lockedCls) : (lockedTarget === 'bstock' ? ' locked-stock' : (lockedTarget === 'bpedido' ? ' locked-pedido' : ' locked')))
       : '';
     var lockBtn    = entry.locked
-      ? '<button class="bolsao-lock-btn" onclick="event.stopPropagation();window._bolsaoUnlock(\''+gk.replace(/'/g,"\\'")+'\')">🔒 travado · liberar</button>'
+      ? '<button class="bolsao-lock-btn" title="Card travado neste bolsão — clique para liberar" onclick="event.stopPropagation();window._bolsaoUnlock(\''+gk.replace(/'/g,"\\'")+'\')">🔒 Liberar</button>'
       : '';
 
     var itemsHtml = groupItems.map(function(en){
@@ -34710,22 +33872,21 @@ window._renderSolicitacoesPanel = function(panelId, q){
       })();
 
       var btnHtml = isAdmin ? (
-        '<div style="display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap" onmousedown="event.stopPropagation()">'
+        '<div style="display:flex;align-items:center;gap:5px;margin-top:7px;flex-wrap:nowrap" onmousedown="event.stopPropagation()">'
           + '<input id="bipe-' + safeId + '" type="text" placeholder="🔍 Bipe o código..." '
             + 'onmousedown="event.stopPropagation()" '
-            + 'style="flex:1;min-width:120px;background:#090d16;border:1px solid rgba(0,229,255,.3);border-radius:8px;color:#ffffff;font-family:var(--font);font-size:12px;font-weight:600;padding:6px 10px;outline:none" '
+            + 'style="flex:1 1 60px;min-width:0;background:#090d16;border:1px solid rgba(0,229,255,.3);border-radius:8px;color:#ffffff;font-family:var(--font);font-size:11.5px;font-weight:600;padding:5px 8px;outline:none" '
             + 'onkeydown="if(event.key===\'Enter\'){ event.preventDefault(); window.entregarPecaComCodigo(\'' + safeId + '\',\'' + safeSelb + '\'); }" />'
           + '<button onclick="event.stopPropagation();window.entregarPecaComCodigo(\'' + safeId + '\',\'' + safeSelb + '\')" '
-            + 'style="background:rgba(61,214,140,.2);border:1px solid #3dd68c;border-radius:8px;color:#3dd68c;font-size:12px;font-weight:800;padding:6px 12px;cursor:pointer;white-space:nowrap">✓ Entregar</button>'
+            + 'style="background:rgba(61,214,140,.2);border:1px solid #3dd68c;border-radius:8px;color:#3dd68c;font-size:11px;font-weight:800;padding:5px 9px;cursor:pointer;white-space:nowrap;flex-shrink:0">✓ Entregar</button>'
           + '<button onclick="event.stopPropagation();removerSolicitacaoPeca(\'' + safeId + '\',\'' + safeSelb + '\')" '
-            + 'style="background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.2);border-radius:8px;color:#ffffff;font-size:12px;font-weight:700;padding:6px 10px;cursor:pointer">×</button>'
+            + 'style="background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.2);border-radius:8px;color:#ffffff;font-size:12px;font-weight:700;padding:5px 8px;cursor:pointer;flex-shrink:0">×</button>'
         + '</div>'
       ) : '';
 
-      return '<div style="background:rgba(0,0,0,.3);border:1px solid #000;box-shadow:inset 0 1px 0 rgba(255,255,255,.05);border-radius:10px;padding:8px 10px;margin-top:6px">'
-        + '<div style="display:flex;align-items:center;gap:6px">'
-          + '<span style="font-size:13px">🔩</span>'
-          + '<span style="font-size:13px;font-weight:800;color:#ff6600;letter-spacing:0.3px">' + (p.peca||'—') + qtdLabel + '</span>'
+      return '<div style="background:rgba(0,0,0,.3);border:1px solid #000;box-shadow:inset 0 1px 0 rgba(255,255,255,.05);border-radius:9px;padding:7px 9px;margin-top:6px">'
+        + '<div class="bolsao-item-row">'
+          + '<span style="font-size:13px;font-weight:800;color:#ff6600;letter-spacing:0.3px;line-height:1.25">🔩 ' + (p.peca||'—') + qtdLabel + '</span>'
         + '</div>'
         + obsHtml
         + btnHtml
@@ -34735,20 +33896,18 @@ window._renderSolicitacoesPanel = function(panelId, q){
     return '<div class="bolsao-card'+lockedCls+'" draggable="true" '
       + 'ondragstart="window._bolsaoDragStart(event,\''+gk.replace(/'/g,"\\'")+'\')" '
       + 'ondragend="window._bolsaoDragEnd(event)">'
-      + '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">'
-        + '<div>'
-          + '<div style="display:flex;align-items:center;gap:6px">'
-            + '<div style="font-family:var(--mono);font-weight:800;color:#ff6600;font-size:16px;letter-spacing:0.5px;-webkit-font-smoothing:antialiased">' + selb + '</div>'
-            + '<button data-selb="' + selb.replace(/"/g,'&quot;') + '" onmousedown="event.stopPropagation()" onclick="event.stopPropagation();window._copiarSelb(this.dataset.selb,this)" title="Copiar SELB" style="background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.2);border-radius:5px;color:#ffffff;font-size:10px;font-weight:700;padding:2px 7px;cursor:pointer;line-height:1;flex-shrink:0;transition:all .15s">⎘</button>'
-          + '</div>'
-          + '<div style="font-size:13px;color:#ffffff;font-weight:700;margin-top:3px;line-height:1.2">' + (first.nome||'—') + ' <span style="color:#94a3b8;font-weight:600">· ' + (first.setor||'—') + '</span></div>'
-          + (first.equipamento ? '<div style="font-size:11px;color:#cbd5e1;font-weight:600;margin-top:3px;line-height:1.3">' + first.equipamento + '</div>' : '')
+      + '<div style="display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap">'
+        + '<div style="display:flex;align-items:center;gap:5px;flex-shrink:0">'
+          + '<div style="font-family:var(--mono);font-weight:800;color:#ff6600;font-size:15px;letter-spacing:0.5px;white-space:nowrap;-webkit-font-smoothing:antialiased">' + selb + '</div>'
+          + '<button data-selb="' + selb.replace(/"/g,'&quot;') + '" onmousedown="event.stopPropagation()" onclick="event.stopPropagation();window._copiarSelb(this.dataset.selb,this)" title="Copiar SELB" style="background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.2);border-radius:5px;color:#ffffff;font-size:10px;font-weight:700;padding:2px 6px;cursor:pointer;line-height:1;flex-shrink:0;transition:all .15s">⎘</button>'
         + '</div>'
-        + '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">'
-          + '<span style="font-size:11px;color:#ffffff;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);padding:2px 8px;border-radius:6px;white-space:nowrap;font-weight:600">⏱ ' + tempoAtras + '</span>'
+        + '<div style="display:flex;align-items:center;gap:4px;flex-shrink:0">'
+          + '<span style="font-size:10px;color:#ffffff;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);padding:2px 6px;border-radius:6px;white-space:nowrap;font-weight:600;line-height:1.3">⏱ ' + tempoAtras + '</span>'
           + lockBtn
         + '</div>'
       + '</div>'
+      + '<div style="font-size:12.5px;color:#ffffff;font-weight:700;margin-top:4px;line-height:1.25">' + (first.nome||'—') + ' <span style="color:#94a3b8;font-weight:600">· ' + (first.setor||'—') + '</span></div>'
+      + (first.equipamento ? '<div style="font-size:11px;color:#cbd5e1;font-weight:600;margin-top:2px;line-height:1.25">' + first.equipamento + '</div>' : '')
       + itemsHtml
     + '</div>';
   }
@@ -34824,14 +33983,14 @@ window._renderSolicitacoesPanel = function(panelId, q){
   // colunas seguintes e transformá-las em uma lista dentro do bolsão anterior.
   var gridEl = document.createElement('div');
   gridEl.className = 'bolsao-grid';
-  gridEl.style.cssText = 'display:flex!important;flex-flow:row nowrap!important;align-items:stretch!important;gap:12px;width:100%!important;overflow-x:auto!important';
   window._BOLSOES_PECAS.forEach(function(b){
     var arr = byBolsao[b.key] || [];
-    var listHtml = arr.map(renderCard).join('') || '<div style="font-size:11px;color:var(--muted);text-align:center;padding:14px 0;opacity:.6">Vazio</div>';
+    var isEmpty = arr.length === 0;
+    var listHtml = arr.map(renderCard).join('') || '<div style="font-size:11px;color:var(--muted);text-align:center;padding:14px 4px;opacity:.55">Vazio</div>';
     var colEl = document.createElement('div');
-    var colExtraCls = b.colCls ? (' ' + b.colCls) : (b.manual ? ' bolsao-col-stock' : '');
+    var colExtraCls = (b.colCls ? (' ' + b.colCls) : (b.manual ? ' bolsao-col-stock' : '')) + (isEmpty ? ' bolsao-col-empty' : ' bolsao-col-has-items');
     colEl.className = 'bolsao-col' + colExtraCls;
-    colEl.style.cssText = 'flex:1 1 0;min-width:0;border-top:3px solid '+b.color+';';
+    colEl.style.cssText = 'border-top:3px solid '+b.color+';';
     colEl.setAttribute('ondragover', "window._bolsaoDragOver(event);this.classList.add('drop-hover')");
     colEl.setAttribute('ondragleave', "this.classList.remove('drop-hover')");
     colEl.setAttribute('ondrop', "this.classList.remove('drop-hover');window._bolsaoDrop(event,'" + b.key + "')");
@@ -37193,7 +36352,6 @@ async function imprimirEtiquetaPersonalizada(forcarNavegador){
           'gaiola-lab':   true,   // ← QUALIDADE
           'perdidas':     true,
           'garantia':     true,
-          'scanner':      true,
           'fluxolab':     true,
           'equip':        true,
         };
