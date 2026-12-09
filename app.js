@@ -3078,6 +3078,9 @@ function loginAs(u){
   if(admCred) admCred.classList.remove('open');
   const modAdm = document.getElementById('modal-admin-login');
   if(modAdm) modAdm.classList.add('hidden');
+
+  // Lembrete da Área de Manutenção (3s) — só para operadores, no dia da linha/dupla deles
+  if(!isAdmin && typeof manutLembreteLogin === 'function') manutLembreteLogin(u);
 }
 function logout(){
   try { if(document.body.classList.contains('tvg-clean')) _tvgExitClean(); } catch(e){}
@@ -3630,7 +3633,7 @@ function setView(v,btn){
   if(v==='maquinas-a')  { startMaquinasAListener(); renderMaquinasAView(); }
   if(v==='perdidas')    { startMaquinasPerdidasListener(); renderPerdidasView(); }
   if(v==='garantia')    { startGarantiaListener(); renderGarantiaView(); }
-  if(v==='admin')       { renderScheduleOverrideBtn(); renderSbUsagePanel(true); _sbUsageStartAutoRefresh(); }
+  if(v==='admin')       { renderScheduleOverrideBtn(); renderSbUsagePanel(true); _sbUsageStartAutoRefresh(); if(typeof manutRenderAdmin === 'function') manutRenderAdmin(); }
   if(v !== 'admin')     { _sbUsageStopAutoRefresh(); }
   if(v !== 'scanner') {
     if(typeof scannerStopCamera === 'function') scannerStopCamera();
@@ -3640,7 +3643,8 @@ function setView(v,btn){
   document.querySelectorAll('.view').forEach(e=>e.classList.remove('active'));
   document.getElementById('view-'+v).classList.add('active');
   document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
-  if(btn) btn.classList.add('active');
+  const _activeTabBtn = btn || document.getElementById('tab-' + v);
+  if(_activeTabBtn) _activeTabBtn.classList.add('active');
   // Na tela de Dashboard exibe os badges fixos no lugar do relógio da status-bar
   const _sbClock = document.getElementById('status-bar-clock');
   const _sbTotals = document.getElementById('team-totals-card');
@@ -20168,8 +20172,8 @@ async function admMoverParaMaquinaA(docId, dateKey, selb, equip, setor){
 
 // ── Hook no setView para inicializar ao entrar na aba ────────────────────
 const _origSetViewForMaquinasA = window.setView;
-window.setView = function(v){
-  if(_origSetViewForMaquinasA) _origSetViewForMaquinasA(v);
+window.setView = function(v, btn){
+  if(_origSetViewForMaquinasA) _origSetViewForMaquinasA.apply(this, arguments);
   if(v==='maquinas-a') renderMaquinasAView();
 };
 

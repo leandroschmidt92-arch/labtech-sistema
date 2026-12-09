@@ -1,0 +1,556 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   BARRA SUPERIOR — visual refinado com acentos sutis + todas as abas no topo
+   Modos gerenciados por topbar-tabs.js em #topbar-tabs[data-mode]:
+     • inline → ícone SVG + nome lado a lado
+     • stack  → ícone em badge suave em cima + nome compacto embaixo
+     • rot    → abas inclinadas a 45° com geometria exata e trilho de base
+   Paleta contida (4 tons harmônicos): Esmeralda, Azul, Âmbar e Violeta.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/* Estrutura interna usada em todos os breakpoints (inclui menu mobile) */
+.tab-in {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.tab-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 1;
+}
+.tab-svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.tab-lb {
+  line-height: 1.15;
+}
+
+/* ── Paleta sutil de 4 grupos semânticos (triplas RGB para máxima compatibilidade) ── */
+#topbar-tabs { --tc: 52, 211, 153; }                                                      /* padrão herdado: Esmeralda */
+#tab-dashboard, #tab-maquinas-a, #tab-gaiola-lab, #tab-fluxolab { --tc: 52, 211, 153; }   /* Esmeralda — operação/fluxo */
+#tab-consulta, #tab-relatorios, #tab-scanner, #tab-bip-mobile, #tab-equip { --tc: 96, 165, 250; } /* Azul — consulta/ferramentas */
+#tab-pecas, #tab-solicitacoes, #tab-perdidas { --tc: 251, 191, 36; }                      /* Âmbar — peças/atenção */
+#tab-garantia, #tab-tempo-selb, #tab-admin { --tc: 167, 139, 250; }                       /* Violeta — garantia/gestão */
+
+[data-theme="light"] #topbar-tabs { --tc: 5, 150, 105; }
+[data-theme="light"] #tab-dashboard,
+[data-theme="light"] #tab-maquinas-a,
+[data-theme="light"] #tab-gaiola-lab,
+[data-theme="light"] #tab-fluxolab { --tc: 5, 150, 105; }
+[data-theme="light"] #tab-consulta,
+[data-theme="light"] #tab-relatorios,
+[data-theme="light"] #tab-scanner,
+[data-theme="light"] #tab-bip-mobile,
+[data-theme="light"] #tab-equip { --tc: 37, 99, 235; }
+[data-theme="light"] #tab-pecas,
+[data-theme="light"] #tab-solicitacoes,
+[data-theme="light"] #tab-perdidas { --tc: 217, 119, 6; }
+[data-theme="light"] #tab-garantia,
+[data-theme="light"] #tab-tempo-selb,
+[data-theme="light"] #tab-admin { --tc: 124, 58, 237; }
+
+@media screen and (min-width: 769px) {
+
+  /* Remove o botão "☰ mais abas" e o painel lateral no desktop */
+  #btn-open-sidebar-tabs,
+  #sidebar-tabs-panel,
+  #sidebar-overlay-tabs {
+    display: none !important;
+  }
+
+  /* Mantém a status-bar sticky logo abaixo da topbar independente da altura dela */
+  body:not(.tvg-clean) .status-bar {
+    top: var(--topbar-h, 72px);
+  }
+
+  /* ── Topbar ── */
+  #layer-app > .topbar {
+    flex-wrap: nowrap !important;
+    height: auto !important;
+    min-height: 76px !important;
+    padding: 8px 20px !important;
+    gap: 14px !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    background: linear-gradient(180deg, rgba(13, 18, 30, 0.94) 0%, rgba(7, 10, 17, 0.88) 100%) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.48) !important;
+  }
+  /* Linha luminosa esmeralda sutil na base da topbar */
+  #layer-app > .topbar::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 1px;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent 0%, rgba(16, 185, 129, 0.48) 50%, transparent 100%);
+  }
+
+  #layer-app > .topbar .logo {
+    flex-shrink: 0 !important;
+    margin-right: 0 !important;
+    padding: 0 !important;
+    display: flex !important;
+    align-items: center !important;
+  }
+  #layer-app > .topbar .logo img {
+    height: 46px !important;
+    width: auto !important;
+  }
+
+  /* ── Grupo de controles da direita (visual unificado) ── */
+  #layer-app > .topbar .topbar-right {
+    flex-shrink: 0 !important;
+    padding: 0 !important;
+    gap: 8px !important;
+    align-items: center !important;
+  }
+  #layer-app > .topbar #fundo-control {
+    margin-right: 0 !important;
+    padding: 5px 10px !important;
+    background: rgba(255, 255, 255, 0.04) !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 999px !important;
+    height: 34px;
+    box-sizing: border-box;
+  }
+  #layer-app > .topbar #fundo-control span {
+    font-size: 11px !important;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  #layer-app > .topbar #bg-opacity-slider {
+    width: 60px !important;
+  }
+  #layer-app > .topbar .user-chip {
+    height: 34px;
+    box-sizing: border-box;
+    padding: 3px 12px 3px 4px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 999px;
+    font-weight: 600;
+  }
+  #layer-app > .topbar #chat-fab-container {
+    margin-right: 0 !important;
+  }
+  #layer-app > .topbar #chat-fab {
+    width: 34px !important;
+    height: 34px !important;
+    background: rgba(255, 255, 255, 0.05) !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  }
+  #layer-app > .topbar .logout-btn {
+    height: 34px;
+    padding: 0 13px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    color: #cbd5e1;
+    transition: background .18s ease, color .18s ease, border-color .18s ease;
+  }
+  #layer-app > .topbar .logout-btn:hover {
+    background: rgba(242, 87, 87, 0.14);
+    border-color: rgba(242, 87, 87, 0.55);
+    color: #fca5a5;
+  }
+
+  /* Em telas médias/compactas, enxuga levemente logo e slider para dar mais folga às abas */
+  @media (max-width: 1366px) {
+    #layer-app > .topbar { padding: 7px 14px !important; gap: 10px !important; }
+    #layer-app > .topbar .logo img { height: 38px !important; }
+    #layer-app > .topbar #bg-opacity-slider { width: 48px !important; }
+    #layer-app > .topbar #fundo-control { padding: 4px 8px !important; }
+  }
+
+  /* ── Dock das abas (preserva display:none no modo TV/Expectativas) ── */
+  #layer-app > .topbar #topbar-tabs:not([style*="display: none"]):not([style*="display:none"]) {
+    flex: 0 1 auto !important;
+    margin: 0 auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: stretch !important;
+    justify-content: center !important;
+    gap: 3px !important;
+    padding: 4px !important;
+    overflow: hidden !important;
+    background: rgba(255, 255, 255, 0.03) !important;
+    border: 1px solid rgba(255, 255, 255, 0.085) !important;
+    border-radius: 16px !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 18px rgba(0, 0, 0, 0.25) !important;
+  }
+
+  /* ── Botões das abas: modos INLINE e STACK ── */
+  #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab:not([style*="display: none"]):not([style*="display:none"]) {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    position: relative !important;
+    flex: 0 0 auto !important;
+    white-space: nowrap !important;
+    font-family: var(--font) !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.01em !important;
+    padding: 7px 12px !important;
+    border-radius: 12px !important;
+    color: #cbd5e1 !important;
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    box-shadow: none !important;
+    outline: none !important;
+    transition: background .18s ease, color .18s ease, border-color .18s ease, box-shadow .18s ease, transform .18s ease !important;
+  }
+  #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab:focus-visible {
+    box-shadow: 0 0 0 2px rgba(var(--tc), 0.55) !important;
+  }
+
+  /* Cor sutil no ícone (idle) */
+  #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab .tab-ic {
+    color: rgba(var(--tc), 0.88);
+    transition: background .18s ease, border-color .18s ease, color .18s ease, box-shadow .18s ease, transform .18s ease;
+  }
+
+  /* Hover: leve vidro colorido da própria aba */
+  #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab:not([style*="display: none"]):not([style*="display:none"]):hover {
+    background: rgba(var(--tc), 0.10) !important;
+    border-color: rgba(var(--tc), 0.28) !important;
+    color: #ffffff !important;
+    transform: translateY(-1px);
+  }
+  #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab:hover .tab-ic {
+    color: rgb(var(--tc));
+  }
+
+  /* Aba ATIVA: vidro luminoso na cor da aba + barra indicadora discreta na base */
+  #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab:not([style*="display: none"]):not([style*="display:none"]).active {
+    background: linear-gradient(180deg, rgba(var(--tc), 0.24) 0%, rgba(var(--tc), 0.12) 100%) !important;
+    color: #ffffff !important;
+    border-color: rgba(var(--tc), 0.55) !important;
+    box-shadow: 0 4px 16px rgba(var(--tc), 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+    transform: none;
+  }
+  #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab.active::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 2px;
+    transform: translateX(-50%);
+    width: 18px;
+    height: 2.5px;
+    border-radius: 99px;
+    background: rgb(var(--tc));
+    box-shadow: 0 0 8px rgba(var(--tc), 0.9);
+    pointer-events: none;
+  }
+  #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab.active .tab-ic {
+    color: #ffffff;
+  }
+  #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) .tab-svg {
+    width: 15px;
+    height: 15px;
+    transition: transform .18s ease;
+  }
+  #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab:hover .tab-svg {
+    transform: scale(1.07);
+  }
+
+  /* ── Modo STACK: ícone em badge translúcido suave em cima + rótulo compacto embaixo ── */
+  #layer-app > .topbar #topbar-tabs[data-mode="stack"] > .tab:not([style*="display: none"]):not([style*="display:none"]) {
+    padding: 5px 7px 7px !important;
+    min-width: 58px !important;
+    border-radius: 12px !important;
+  }
+  #topbar-tabs[data-mode="stack"] .tab-in {
+    flex-direction: column;
+    gap: 4px;
+  }
+  #topbar-tabs[data-mode="stack"] .tab-ic {
+    width: 28px;
+    height: 26px;
+    border-radius: 8px;
+    background: rgba(var(--tc), 0.10);
+    border: 1px solid rgba(var(--tc), 0.22);
+  }
+  #topbar-tabs[data-mode="stack"] > .tab:hover .tab-ic {
+    background: rgba(var(--tc), 0.18);
+    border-color: rgba(var(--tc), 0.42);
+  }
+  #topbar-tabs[data-mode="stack"] > .tab.active .tab-ic {
+    background: rgba(var(--tc), 0.30);
+    border-color: rgba(var(--tc), 0.65);
+    box-shadow: 0 0 12px rgba(var(--tc), 0.32);
+    color: #ffffff;
+  }
+  #topbar-tabs[data-mode="stack"] .tab-svg {
+    width: 15px !important;
+    height: 15px !important;
+  }
+  #topbar-tabs[data-mode="stack"] .tab-lb {
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: normal;
+    text-align: center;
+    max-width: 78px;
+    line-height: 1.15;
+  }
+
+  /* ═══════════════════════════════════════════════════════════════
+     Modo ROT: abas inclinadas a 45° (ativado quando não cabe reto)
+     ═══════════════════════════════════════════════════════════════ */
+  #layer-app > .topbar #topbar-tabs[data-mode="rot"]:not([style*="display: none"]):not([style*="display:none"]) {
+    overflow: visible !important;
+    align-items: flex-end !important;
+    justify-content: flex-start !important;
+    gap: 0 !important;
+    padding: 6px var(--rot-pad-r, 84px) 8px var(--rot-pad-l, 24px) !important;
+    border-radius: 16px !important;
+    position: relative !important;
+  }
+  #topbar-tabs[data-mode="rot"]::before {
+    content: "";
+    position: absolute;
+    left: 14px;
+    right: 14px;
+    bottom: 6px;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14) 10%, rgba(255, 255, 255, 0.14) 90%, transparent);
+    pointer-events: none;
+  }
+
+  #layer-app > .topbar #topbar-tabs[data-mode="rot"] > .tab:not([style*="display: none"]):not([style*="display:none"]) {
+    display: block !important;
+    position: relative !important;
+    flex: 0 0 auto !important;
+    width: var(--rot-slot, 44px) !important;
+    height: var(--rot-h, 114px) !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    outline: none !important;
+    overflow: visible !important;
+    transition: none !important;
+    pointer-events: none !important;
+    z-index: 1;
+  }
+  #layer-app > .topbar #topbar-tabs[data-mode="rot"] > .tab.active {
+    z-index: 10;
+  }
+  #layer-app > .topbar #topbar-tabs[data-mode="rot"] > .tab:hover {
+    z-index: 25;
+  }
+
+  /* Ponto de ancoragem na base de cada aba 45° — sutilmente na cor da aba */
+  #topbar-tabs[data-mode="rot"] > .tab::after {
+    content: "";
+    position: absolute;
+    left: 4px;
+    bottom: -4px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: rgba(var(--tc), 0.42);
+    transition: background .18s ease, box-shadow .18s ease, transform .18s ease;
+    pointer-events: none;
+  }
+  #topbar-tabs[data-mode="rot"] > .tab:hover::after {
+    background: rgb(var(--tc));
+    transform: scale(1.3);
+  }
+  #topbar-tabs[data-mode="rot"] > .tab.active::after {
+    background: rgb(var(--tc));
+    box-shadow: 0 0 10px rgba(var(--tc), 0.95);
+    transform: scale(1.45);
+  }
+
+  /* A pílula inclinada a 45° */
+  #topbar-tabs[data-mode="rot"] .tab-in {
+    position: absolute;
+    left: 4px;
+    bottom: 6px;
+    transform-origin: 0 100%;
+    rotate: -45deg;
+    translate: 0 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    padding: 4px 10px 4px 7px;
+    border-radius: 999px;
+    font-family: var(--font);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: #cbd5e1;
+    background: linear-gradient(135deg, rgba(var(--tc), 0.08), rgba(15, 23, 42, 0.86));
+    border: 1px solid rgba(var(--tc), 0.24);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+    pointer-events: auto;
+    cursor: pointer;
+    transition: background .18s ease, color .18s ease, border-color .18s ease, box-shadow .18s ease, translate .18s ease;
+  }
+  #topbar-tabs[data-mode="rot"] .tab-svg {
+    width: 13px;
+    height: 13px;
+    color: rgba(var(--tc), 0.92);
+    transition: color .18s ease;
+  }
+  #topbar-tabs[data-mode="rot"] > .tab:hover .tab-in {
+    background: linear-gradient(135deg, rgba(var(--tc), 0.20), rgba(15, 23, 42, 0.95));
+    border-color: rgba(var(--tc), 0.62);
+    color: #ffffff;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+    translate: 3px -3px;
+  }
+  #topbar-tabs[data-mode="rot"] > .tab:hover .tab-svg {
+    color: rgb(var(--tc));
+  }
+  #topbar-tabs[data-mode="rot"] > .tab.active .tab-in {
+    background: linear-gradient(135deg, rgba(var(--tc), 0.38), rgba(var(--tc), 0.20)), #0c1424;
+    border-color: rgba(var(--tc), 0.82);
+    color: #ffffff;
+    box-shadow: 0 4px 18px rgba(var(--tc), 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+  #topbar-tabs[data-mode="rot"] > .tab.active .tab-svg {
+    color: #ffffff;
+  }
+
+  /* Modo 45° compacto (telas ≤ 1200px com muitas abas) */
+  #topbar-tabs[data-mode="rot"][data-rot-dense="1"] .tab-in {
+    padding: 3px 8px 3px 6px;
+    font-size: 10px;
+    gap: 4px;
+  }
+  #topbar-tabs[data-mode="rot"][data-rot-dense="1"] .tab-svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  /* ── Bolinha de notificação em "Aguardando Peças" ── */
+  #topbar-tabs[data-mode="inline"] #tab-pecas:has(#topbar-peca-notif-dot) {
+    padding-right: 20px !important;
+  }
+  #topbar-tabs[data-mode="inline"] #topbar-peca-notif-dot {
+    position: absolute !important;
+    top: 50%;
+    right: 7px;
+    transform: translateY(-50%);
+    margin: 0 !important;
+    box-shadow: 0 0 8px rgba(245, 166, 35, 0.8);
+  }
+  #topbar-tabs[data-mode="stack"] #topbar-peca-notif-dot {
+    position: absolute !important;
+    top: 4px;
+    right: 6px;
+    margin: 0 !important;
+    box-shadow: 0 0 8px rgba(245, 166, 35, 0.8);
+  }
+  #topbar-tabs[data-mode="rot"] #topbar-peca-notif-dot {
+    position: absolute !important;
+    left: 1px;
+    bottom: 2px;
+    width: 9px !important;
+    height: 9px !important;
+    margin: 0 !important;
+    border: 1.5px solid #0b0f19;
+    box-shadow: 0 0 10px rgba(245, 166, 35, 0.9);
+    z-index: 30;
+  }
+
+  /* ═══════════════════════════════════════════════════════════════
+     TEMA CLARO
+     ═══════════════════════════════════════════════════════════════ */
+  [data-theme="light"] #layer-app > .topbar {
+    background: linear-gradient(180deg, rgba(252, 253, 255, 0.96), rgba(241, 244, 249, 0.94)) !important;
+    border-bottom: 1px solid rgba(90, 105, 135, 0.14) !important;
+    box-shadow: 0 6px 24px rgba(37, 45, 61, 0.08) !important;
+  }
+  [data-theme="light"] #layer-app > .topbar::after {
+    background: linear-gradient(90deg, transparent 0%, rgba(10, 143, 106, 0.35) 50%, transparent 100%);
+  }
+  [data-theme="light"] #layer-app > .topbar #fundo-control,
+  [data-theme="light"] #layer-app > .topbar .user-chip,
+  [data-theme="light"] #layer-app > .topbar #chat-fab,
+  [data-theme="light"] #layer-app > .topbar .logout-btn {
+    background: rgba(90, 105, 135, 0.06) !important;
+    border-color: rgba(90, 105, 135, 0.16) !important;
+    color: #334155 !important;
+  }
+  [data-theme="light"] #layer-app > .topbar .logout-btn:hover {
+    background: rgba(239, 68, 68, 0.1) !important;
+    border-color: rgba(239, 68, 68, 0.45) !important;
+    color: #dc2626 !important;
+  }
+  [data-theme="light"] #layer-app > .topbar #topbar-tabs:not([style*="display: none"]):not([style*="display:none"]) {
+    background: rgba(90, 105, 135, 0.055) !important;
+    border-color: rgba(90, 105, 135, 0.14) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+  }
+  [data-theme="light"] #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab:not([style*="display: none"]):not([style*="display:none"]) {
+    color: #475569 !important;
+    background: transparent !important;
+    border-color: transparent !important;
+  }
+  [data-theme="light"] #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab .tab-ic {
+    color: rgb(var(--tc));
+  }
+  [data-theme="light"] #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab:not([style*="display: none"]):not([style*="display:none"]):hover {
+    background: rgba(var(--tc), 0.09) !important;
+    border-color: rgba(var(--tc), 0.28) !important;
+    color: #0f172a !important;
+  }
+  [data-theme="light"] #layer-app > .topbar #topbar-tabs:not([data-mode="rot"]) > .tab:not([style*="display: none"]):not([style*="display:none"]).active {
+    background: rgba(var(--tc), 0.14) !important;
+    border-color: rgba(var(--tc), 0.50) !important;
+    color: #0f172a !important;
+    box-shadow: 0 3px 12px rgba(var(--tc), 0.16) !important;
+  }
+  [data-theme="light"] #topbar-tabs[data-mode="stack"] > .tab.active .tab-ic {
+    background: rgb(var(--tc));
+    border-color: rgb(var(--tc));
+    color: #ffffff;
+  }
+  [data-theme="light"] #topbar-tabs[data-mode="inline"] > .tab.active .tab-ic {
+    color: rgb(var(--tc));
+  }
+  [data-theme="light"] #topbar-tabs[data-mode="rot"]::before {
+    background: linear-gradient(90deg, transparent, rgba(90, 105, 135, 0.22) 10%, rgba(90, 105, 135, 0.22) 90%, transparent);
+  }
+  [data-theme="light"] #topbar-tabs[data-mode="rot"] .tab-in {
+    background: rgba(255, 255, 255, 0.94);
+    border-color: rgba(var(--tc), 0.30);
+    color: #334155;
+    box-shadow: 0 2px 6px rgba(37, 45, 61, 0.08);
+  }
+  [data-theme="light"] #topbar-tabs[data-mode="rot"] .tab-svg {
+    color: rgb(var(--tc));
+  }
+  [data-theme="light"] #topbar-tabs[data-mode="rot"] > .tab:hover .tab-in {
+    background: #ffffff;
+    border-color: rgba(var(--tc), 0.60);
+    color: #0f172a;
+  }
+  [data-theme="light"] #topbar-tabs[data-mode="rot"] > .tab.active .tab-in {
+    background: rgb(var(--tc));
+    border-color: rgb(var(--tc));
+    color: #ffffff;
+    box-shadow: 0 4px 14px rgba(var(--tc), 0.32);
+  }
+  [data-theme="light"] #topbar-tabs[data-mode="rot"] > .tab.active .tab-svg {
+    color: #ffffff;
+  }
+}

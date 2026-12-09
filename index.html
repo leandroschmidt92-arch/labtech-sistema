@@ -8,6 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css?v=17">
+<link rel="stylesheet" href="topbar-tabs.css?v=3">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
 <script>if(window.Chart){Chart.defaults.maintainAspectRatio=false;}</script>
 
@@ -1815,6 +1816,19 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
       <div id="config-pecas-lista" style="display:flex;flex-direction:column;gap:6px">
         <div style="text-align:center;padding:12px;color:var(--muted);font-size:12px">Carregando...</div>
       </div>
+    </div>
+
+    <!-- ══ ÁREA DE MANUTENÇÃO ══ -->
+    <div id="admin-manut-panel" style="background:var(--bg2);border:1px solid var(--border2);border-radius:14px;padding:14px 18px;margin-bottom:16px">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span style="font-size:16px">🔧</span>
+          <span style="font-size:13px;font-weight:700;color:var(--text)">ÁREA DE MANUTENÇÃO</span>
+          <span style="font-size:11px;color:var(--muted)">Quem loga no dia da sua linha (ou da dupla da Complexa) recebe o lembrete de retirar as peças</span>
+        </div>
+        <div id="manut-actions" style="display:flex;gap:8px"></div>
+      </div>
+      <div id="manut-body" class="manut-wrap"></div>
     </div>
 
     <!-- ══ PERMISSÕES DE ABAS POR SETOR ══ -->
@@ -5316,7 +5330,10 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="supabase-compat-shim.js?v=6"></script>
-<script src="app.js?v=119"></script>
+<script src="app.js?v=121"></script>
+<script src="manutencao.js?v=2"></script>
+<script src="admin-badges.js?v=1"></script>
+<script src="topbar-tabs.js?v=2"></script>
 <script src="planejamento.js?v=22"></script>
 <script src="pendencias.js?v=22"></script>
 
