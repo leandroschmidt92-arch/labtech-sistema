@@ -21802,15 +21802,25 @@ function qualAutoFillSelb(){
 const QUAL_GOOGLE_DRIVE_WEBHOOK = 'https://script.google.com/macros/s/AKfycbygSggZ8ocDnEKvXswjdt6YUvFPZiVIFqA4S2eTxHKEGYol3AeJEpFPtDTl3ReNIAZQ/exec';
 window._qualFotosSelecionadas = []; // [{ nome, base64, mimeType, previewUrl }]
 
-const QUAL_FOTO_MAX_DIM = 4096;
-const QUAL_FOTO_QUALIDADE = 0.96;
-const QUAL_FOTO_ORIGINAL_MAX_BYTES = 12 * 1024 * 1024; // até 12 MB envia o arquivo original sem recomprimir
-const QUAL_FOTO_MAX_B64_CHARS = 16 * 1024 * 1024;      // teto seguro para o Apps Script (~12 MB binário)
+const QUAL_FOTO_MAX_DIM = 1920;
+const QUAL_FOTO_QUALIDADE = 0.82;      // WebP 0.82 (~250-350 KB em 1920px, alta nitidez)
+const QUAL_FOTO_QUALIDADE_JPEG = 0.84; // Fallback automático para iOS Safari (não codifica WebP no canvas)
+const QUAL_FOTO_MAX_B64_CHARS = 16 * 1024 * 1024;
 const QUAL_FOTO_THUMB_DIM = 240;
+
+const _QUAL_SUPORTA_WEBP = (function() {
+  try {
+    const c = document.createElement('canvas');
+    c.width = 2; c.height = 2;
+    return c.toDataURL('image/webp', 0.82).indexOf('data:image/webp') === 0;
+  } catch (e) {
+    return false;
+  }
+})();
 
 /**
  * Gera uma miniatura leve (~15KB) apenas para a barra de preview no celular,
- * evitando duplicar imagens de vários MB na memória do DOM.
+ * evitando duplicar imagens grandes na memória do DOM.
  */
 function _qualCriarThumbDeFonte(fonte, srcW, srcH) {
   try {
@@ -21840,12 +21850,11 @@ function _qualCriarThumbDeFonte(fonte, srcW, srcH) {
 }
 
 /**
- * Codifica uma imagem ou frame de vídeo em JPEG de altíssima qualidade,
- * preservando a resolução nativa (até maxDim = 4096px) sem perdas visíveis.
+ * Redimensiona proporcionalmente para até 1920px (com supersampling de alta qualidade)
+ * e codifica em WebP 0.82 (ou JPEG 0.84 no iOS Safari, onde canvas não codifica WebP).
  */
 function _qualCodificarCanvasImagem(fonte, srcW, srcH, maxDim, qualidade) {
   maxDim = maxDim || QUAL_FOTO_MAX_DIM;
-  qualidade = qualidade || QUAL_FOTO_QUALIDADE;
   let w = srcW;
   let h = srcH;
   if (w > maxDim || h > maxDim) {
@@ -21865,22 +21874,30 @@ function _qualCodificarCanvasImagem(fonte, srcW, srcH, maxDim, qualidade) {
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(fonte, 0, 0, w, h);
 
-  let qAtual = qualidade;
-  let dataUrl = canvas.toDataURL('image/jpeg', qAtual);
+  let finalMime = _QUAL_SUPORTA_WEBP ? 'image/webp' : 'image/jpeg';
+  let qAtual = qualidade || (_QUAL_SUPORTA_WEBP ? QUAL_FOTO_QUALIDADE : QUAL_FOTO_QUALIDADE_JPEG);
+  let dataUrl = canvas.toDataURL(finalMime, qAtual);
+
+  // Proteção extra: se o navegador devolver PNG ao pedir WebP (ex.: WebKit/iOS), cai para JPEG
+  if (finalMime === 'image/webp' && dataUrl.indexOf('data:image/webp') !== 0) {
+    finalMime = 'image/jpeg';
+    qAtual = qualidade || QUAL_FOTO_QUALIDADE_JPEG;
+    dataUrl = canvas.toDataURL(finalMime, qAtual);
+  }
+
   let b64 = dataUrl.split(',')[1] || '';
-  // Guarda de segurança: se passar do limite prático do Apps Script, reduz levemente a qualidade
-  const passos = [0.92, 0.88, 0.84];
+  const passos = [0.78, 0.72];
   for (let i = 0; i < passos.length && b64.length > QUAL_FOTO_MAX_B64_CHARS; i++) {
     if (passos[i] >= qAtual) continue;
     qAtual = passos[i];
-    dataUrl = canvas.toDataURL('image/jpeg', qAtual);
+    dataUrl = canvas.toDataURL(finalMime, qAtual);
     b64 = dataUrl.split(',')[1] || '';
   }
 
   const thumbUrl = _qualCriarThumbDeFonte(canvas, w, h) || dataUrl;
   return {
     base64: b64,
-    mimeType: 'image/jpeg',
+    mimeType: finalMime,
     previewUrl: thumbUrl,
     width: w,
     height: h
@@ -21923,37 +21940,12 @@ function _qualCarregarImagemDeBlob(blob, fallbackDataUrl) {
   });
 }
 
-// Prepara foto na qualidade máxima suportada pelo celular:
-// - Se já for JPEG/PNG/WebP até 12 MB, preserva 100% o arquivo original sem recomprimir nem redimensionar.
-// - Se exceder 12 MB (ex.: 50MP/RAW) ou outro formato, codifica em até 4096px com JPEG 0.96.
+// Prepara foto em 1920px · WebP 0.82 (alta nitidez e ~300 KB; fallback JPEG 0.84 no iOS Safari)
 async function _qualComprimirImagem(file, maxDim, qualidade) {
   if (!file || (file.type && !file.type.startsWith('image/'))) {
     throw new Error('Arquivo não é uma imagem');
   }
 
-  const rawType = (file.type || 'image/jpeg').toLowerCase();
-  const mimeNorm = rawType === 'image/jpg' ? 'image/jpeg' : rawType;
-  const formatoOriginalSuportado = (mimeNorm === 'image/jpeg' || mimeNorm === 'image/png' || mimeNorm === 'image/webp');
-  const manterOriginal = !maxDim && !qualidade && formatoOriginalSuportado && file.size > 0 && file.size <= QUAL_FOTO_ORIGINAL_MAX_BYTES;
-
-  if (manterOriginal) {
-    const dataUrl = await _qualLerBlobComoDataUrl(file);
-    const b64 = dataUrl.split(',')[1] || '';
-    if (b64 && b64.length <= QUAL_FOTO_MAX_B64_CHARS) {
-      let thumbUrl = '';
-      try {
-        const img = await _qualCarregarImagemDeBlob(file, dataUrl);
-        thumbUrl = _qualCriarThumbDeFonte(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
-      } catch (e) {}
-      return {
-        base64: b64,
-        mimeType: mimeNorm,
-        previewUrl: thumbUrl || dataUrl
-      };
-    }
-  }
-
-  // Fallback para fotos > 12 MB ou formatos especiais (ex.: HEIC decodificável pelo navegador)
   let img;
   try {
     img = await _qualCarregarImagemDeBlob(file);
@@ -22760,9 +22752,9 @@ window.qualCameraContinuaCapturar = async function() {
       }
     }
 
-    // Prioridade 2 (iOS Safari / fallback): frame do vídeo na resolução máxima suportada (até 4096px @ JPEG 0.96)
+    // Prioridade 2 (iOS Safari / fallback): frame do vídeo na resolução máxima suportada → 1920px WebP 0.82 (ou JPEG 0.84 no Safari)
     if (!comp) {
-      comp = _qualCodificarCanvasImagem(video, video.videoWidth, video.videoHeight, QUAL_FOTO_MAX_DIM, QUAL_FOTO_QUALIDADE);
+      comp = _qualCodificarCanvasImagem(video, video.videoWidth, video.videoHeight);
     }
 
     const item = {
