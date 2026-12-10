@@ -7,8 +7,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=18">
-<link rel="stylesheet" href="topbar-tabs.css?v=4">
+<link rel="stylesheet" href="style.css?v=20">
+<link rel="stylesheet" href="topbar-tabs.css?v=5">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
 <script>if(window.Chart){Chart.defaults.maintainAspectRatio=false;}</script>
 
@@ -1103,25 +1103,78 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
       </div>
     </div>
     <div class="topbar-right">
-      <!-- Controle de Escurecimento do Fundo -->
-      <div id="fundo-control" style="display:flex;align-items:center;gap:6px;margin-right:12px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.1);padding:4px 10px;border-radius:20px;" title="Ajustar escurecimento da imagem de fundo">
-        <span style="font-size:12px;opacity:0.7">Fundo</span>
-        <input type="range" id="bg-opacity-slider" min="0" max="1" step="0.05" value="0.65" style="width:70px;accent-color:var(--accent);cursor:pointer;" oninput="updateBgOpacity(this.value)">
+      <!-- Controle de Brilho do Fundo (vertical +/- de 10 em 10%) -->
+      <div id="fundo-control" style="position:relative;display:inline-flex;flex-direction:column;align-items:stretch;justify-content:center;width:26px;height:36px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.11);border-radius:9px;box-sizing:border-box;flex-shrink:0;" title="Brilho do fundo">
+        <button type="button" id="bg-bright-inc" class="fundo-step-btn" onclick="stepBgBrightness(10)" aria-label="Aumentar brilho do fundo em 10%" title="Aumentar brilho do fundo (+10%)">+</button>
+        <button type="button" id="bg-bright-dec" class="fundo-step-btn" onclick="stepBgBrightness(-10)" aria-label="Diminuir brilho do fundo em 10%" title="Diminuir brilho do fundo (-10%)">&minus;</button>
+        <span id="fundo-bright-toast" aria-live="polite"></span>
       </div>
       <script>
-        function updateBgOpacity(val) {
-          const center = parseFloat(val);
-          const edge = Math.min(1, center + 0.25);
-          document.documentElement.style.setProperty('--bg-color-center', `rgba(8, 12, 24, ${center})`);
-          document.documentElement.style.setProperty('--bg-color-edge', `rgba(6, 8, 12, ${edge})`);
-          localStorage.setItem('labtech_bg_opacity', val);
-        }
-        (function initBgOpacity(){
-          const saved = localStorage.getItem('labtech_bg_opacity');
-          if(saved !== null) {
-            document.getElementById('bg-opacity-slider').value = saved;
-            updateBgOpacity(saved);
+        (function(){
+          var _bgOpacityCurrent = 0.65;
+          var _toastTimer = null;
+
+          function _clamp01(n) {
+            return Math.max(0, Math.min(1, isNaN(n) ? 0.65 : n));
           }
+
+          function _syncFundoButtons(center) {
+            var pct = Math.round((1 - center) * 100);
+            var ctrl = document.getElementById('fundo-control');
+            var btnInc = document.getElementById('bg-bright-inc');
+            var btnDec = document.getElementById('bg-bright-dec');
+            if (ctrl) ctrl.title = 'Brilho do fundo: ' + pct + '%';
+            if (btnInc) {
+              btnInc.title = 'Aumentar brilho do fundo (+10%) — atual: ' + pct + '%';
+              btnInc.classList.toggle('is-limit', pct >= 100);
+            }
+            if (btnDec) {
+              btnDec.title = 'Diminuir brilho do fundo (-10%) — atual: ' + pct + '%';
+              btnDec.classList.toggle('is-limit', pct <= 0);
+            }
+          }
+
+          function _showFundoToast(pct) {
+            var t = document.getElementById('fundo-bright-toast');
+            if (!t) return;
+            t.textContent = pct + '%';
+            t.classList.add('show');
+            clearTimeout(_toastTimer);
+            _toastTimer = setTimeout(function(){ t.classList.remove('show'); }, 900);
+          }
+
+          window.updateBgOpacity = function(val) {
+            var center = _clamp01(parseFloat(val));
+            _bgOpacityCurrent = center;
+            var edge = Math.min(1, Number((center + 0.25).toFixed(2)));
+            document.documentElement.style.setProperty('--bg-color-center', 'rgba(8, 12, 24, ' + center + ')');
+            document.documentElement.style.setProperty('--bg-color-edge', 'rgba(6, 8, 12, ' + edge + ')');
+            try { localStorage.setItem('labtech_bg_opacity', String(center)); } catch(e){}
+            _syncFundoButtons(center);
+          };
+
+          window.stepBgBrightness = function(deltaPct) {
+            var curPct = Math.round((1 - _bgOpacityCurrent) * 100);
+            var nextPct;
+            if (deltaPct > 0) {
+              nextPct = Math.min(100, Math.floor(curPct / 10) * 10 + 10);
+            } else {
+              nextPct = Math.max(0, Math.ceil(curPct / 10) * 10 - 10);
+            }
+            var nextCenter = Number(((100 - nextPct) / 100).toFixed(2));
+            window.updateBgOpacity(nextCenter);
+            _showFundoToast(nextPct);
+          };
+
+          (function initBgOpacity(){
+            var saved = null;
+            try { saved = localStorage.getItem('labtech_bg_opacity'); } catch(e){}
+            if (saved !== null) {
+              window.updateBgOpacity(saved);
+            } else {
+              _syncFundoButtons(_bgOpacityCurrent);
+            }
+          })();
         })();
       </script>
 
@@ -3058,49 +3111,68 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 
   <!-- ── EQUIPAMENTOS ── -->
   <div class="view" id="view-equip">
-    <div class="admin-hdr">
-      <div>
-        <h2>Cadastro de Equipamentos (SELBs)</h2>
-        <p style="font-size:12px;color:var(--muted);margin-top:4px">Importe até <b>3 planilhas</b> do sistema (.xlsx / .csv) sem remover as anteriores. As colunas <b>SELB</b> e <b>Produto</b> são detectadas automaticamente. Ao iniciar um SELB, o nome do equipamento aparece no card e no modal.</p>
-        <div id="equip-import-ts" style="margin-top:8px;font-size:11px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--muted)">
-          <span style="font-style:italic;opacity:.6">Nenhuma importação registrada</span>
+    <div class="ma-hero">
+      <div class="ma-hero-top">
+        <div class="ma-title-wrap">
+          <div class="ma-title-icon" style="color:#60a5fa;border-color:rgba(96,165,250,.45);background:linear-gradient(135deg,rgba(79,142,247,.22),rgba(34,211,238,.16))">🖨️</div>
+          <div>
+            <h2>Cadastro de Equipamentos (SELBs)</h2>
+            <p>Importe até <b>3 planilhas</b> (.xlsx / .csv) sem remover as anteriores · colunas <b>SELB</b> e <b>Produto</b> detectadas automaticamente</p>
+          </div>
+        </div>
+        <div class="ma-toolbar">
+          <button class="ma-btn ma-btn-primary" onclick="openNewEquip()">＋ Novo SELB</button>
+          <label id="equip-import-label" class="ma-btn" onclick="window._equipTargetSlot=null">
+            <span id="equip-import-btn-text">📂 Importar planilha</span>
+            <input type="file" id="equip-file" accept=".xlsx,.xls,.csv" style="display:none" onchange="importEquipFile(this)">
+          </label>
+          <label class="ma-btn ma-btn-accent" title="Importa planilha do BI (colunas: Selb, Produto, Serie, Código Produto). O Unitizador é preenchido automaticamente com o próprio SELB.">
+            🔗 Importar do BI
+            <input type="file" id="equip-bi-file" accept=".xlsx,.xls,.csv" style="display:none" onchange="importEquipBI(this)">
+          </label>
+          <button class="ma-btn ma-btn-danger" onclick="clearEquipamentos()">🗑️ Limpar tudo</button>
         </div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <button class="btn-add" onclick="openNewEquip()">+ Novo SELB</button>
-        <label id="equip-import-label" onclick="window._equipTargetSlot=null" style="background:var(--bg3);color:var(--text);border:1px solid var(--border2);border-radius:9px;font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer">
-          <span id="equip-import-btn-text">📂 Substituir planilha</span>
-          <input type="file" id="equip-file" accept=".xlsx,.xls,.csv" style="display:none" onchange="importEquipFile(this)">
-        </label>
-        <label style="background:rgba(79,142,247,.12);color:var(--accent);border:1px solid rgba(79,142,247,.35);border-radius:9px;font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer" title="Importa planilha do BI (colunas: Selb, Produto, Serie, Código Produto). O Unitizador é preenchido automaticamente com o próprio SELB.">
-          🔗 Importar do BI
-          <input type="file" id="equip-bi-file" accept=".xlsx,.xls,.csv" style="display:none" onchange="importEquipBI(this)">
-        </label>
-        <button onclick="clearEquipamentos()" style="background:rgba(242,87,87,.12);border:1px solid rgba(242,87,87,.3);border-radius:9px;font-family:var(--font);font-size:12px;font-weight:600;padding:8px 14px;cursor:pointer;color:var(--danger)">🗑️ Limpar tudo</button>
+
+      <!-- Slots das até 3 planilhas -->
+      <div id="equip-import-ts" class="eq-slots-grid">
+        <span style="font-size:11.5px;color:var(--muted);font-style:italic;opacity:.7">Nenhuma importação registrada</span>
       </div>
+
+      <!-- KPIs compactos -->
+      <div id="equip-stats" class="eq-kpi-grid"></div>
     </div>
 
-    <!-- Stats bar -->
-    <div id="equip-stats" style="display:flex;gap:10px;margin-bottom:18px;flex-wrap:wrap"></div>
+    <!-- Tabela + barra de busca e filtros -->
+    <div class="ma-table-card">
+      <div class="ma-filter-bar">
+        <div class="ma-filter-left">
+          <div class="ma-search-box" style="width:320px">
+            <span class="ma-search-ic">🔍</span>
+            <input id="equip-search" placeholder="Buscar SELB, equipamento, série, SKU, unitizador..." oninput="renderEquipTable()">
+            <button type="button" id="equip-search-clear" class="ma-search-clear" onclick="window._equipLimparBusca()" title="Limpar busca">✕</button>
+          </div>
+          <div id="equip-filter-pills" class="ma-sector-pills"></div>
+        </div>
+        <div class="ma-filter-right">
+          <span id="equip-result-cnt" class="ma-result-count">0 equipamentos</span>
+        </div>
+      </div>
 
-    <!-- Search -->
-    <div class="search-bar" style="margin-bottom:14px">
-      <input class="sinp" id="equip-search" placeholder="BUSCAR SELB OU EQUIPAMENTO..." oninput="renderEquipTable()">
-    </div>
-
-    <div style="overflow-x:auto">
-    <table class="utbl" id="equip-table">
-      <thead><tr>
-        <th>Código SELB</th>
-        <th>Nome do Equipamento</th>
-        <th>Nº de Série (Atributos)</th>
-        <th>Código do Produto Externo</th>
-        <th>Unitizador</th>
-        <th>Etiqueta</th>
-        <th>Ações</th>
-      </tr></thead>
-      <tbody id="equip-body"></tbody>
-    </table>
+      <div class="eq-table-scroll">
+        <table class="utbl ma-table" id="equip-table">
+          <thead><tr>
+            <th>Código SELB</th>
+            <th>Nome do Equipamento</th>
+            <th>Nº de Série</th>
+            <th>Cód. Produto (SKU)</th>
+            <th>Unitizador</th>
+            <th>Etiqueta</th>
+            <th class="ma-th-actions">Ações</th>
+          </tr></thead>
+          <tbody id="equip-body"></tbody>
+        </table>
+      </div>
     </div>
   </div>
   
@@ -3320,45 +3392,70 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
   <!-- ── MÁQUINAS A ── -->
   <div class="view" id="view-maquinas-a">
     <!-- Sub-abas: Máquinas A | Aguardando Peças -->
-    <div style="display:flex;align-items:center;gap:8px;margin-bottom:20px;flex-wrap:wrap">
-      <button id="subtab-maquinas-a" onclick="setMaquinasASubTab('maquinas-a',this)"
-        style="background:var(--accent);color:#fff;border:none;border-radius:100px;font-family:var(--font);font-size:13px;font-weight:600;padding:8px 22px;cursor:pointer;transition:all .2s">
-        🅰️ Máquinas A
-      </button>
-      <button id="subtab-pecas-a" onclick="setMaquinasASubTab('pecas',this)"
-        style="background:var(--bg2);color:var(--muted);border:1px solid var(--border);border-radius:100px;font-family:var(--font);font-size:13px;font-weight:600;padding:8px 22px;cursor:pointer;transition:all .2s">
-        🛠️ Aguardando Peças
-      </button>
+    <div class="ma-subtabs-row">
+      <div class="ma-subtabs" role="tablist">
+        <button id="subtab-maquinas-a" class="ma-subtab is-active" onclick="setMaquinasASubTab('maquinas-a',this)">
+          <span>🅰️ Máquinas A</span>
+          <span class="ma-subtab-badge" id="maquinas-a-subtab-cnt">0</span>
+        </button>
+        <button id="subtab-pecas-a" class="ma-subtab" onclick="setMaquinasASubTab('pecas',this)">
+          <span>🛠️ Aguardando Peças</span>
+        </button>
+      </div>
     </div>
 
     <!-- SUB-VIEW: MÁQUINAS A -->
     <div id="subview-maquinas-a">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;flex-wrap:wrap;gap:10px">
-        <div>
-          <h2 style="font-size:18px;font-weight:600;color:var(--accent)">🅰️ Máquinas A</h2>
-          <p style="font-size:12px;color:var(--muted);margin-top:3px">SELBs registrados como Máquina A — tipo especial de acompanhamento</p>
+      <div class="ma-hero">
+        <div class="ma-hero-top">
+          <div class="ma-title-wrap">
+            <div class="ma-title-icon">A</div>
+            <div>
+              <h2>Máquinas A</h2>
+              <p>SELBs registrados em acompanhamento especial</p>
+            </div>
+          </div>
+
+          <div class="ma-toolbar">
+            <button id="btn-add-maquina-a" class="ma-btn ma-btn-primary" onclick="abrirModalAdicionarMaquinaA()" style="display:none">＋ Registrar Máquina A</button>
+            <button class="ma-btn" onclick="renderMaquinasAView()" title="Atualizar lista">🔄 Atualizar</button>
+            <button class="ma-btn ma-btn-danger" onclick="fluxolabLimparMaquinasA()" title="Confere e remove dos bolsões do FluxoLAB os equipamentos enviados para Máquinas A nos últimos 7 dias">🧹 Limpar Bolsões (7d)</button>
+            <label id="maquinaa-import-label" class="ma-btn" title="Planilha usada só para preencher o nome do equipamento ao registrar Máquina A — não altera a aba Equipamentos" style="display:none">
+              📄 Importar Planilha
+              <input type="file" id="maquinaa-equip-file" accept=".xlsx,.xls,.csv" style="display:none" onchange="importMaquinaAEquipFile(this)">
+            </label>
+            <button id="maquinaa-import-clear-btn" class="ma-btn ma-btn-danger" onclick="limparMaquinaAEquipImport()" title="Remove a planilha importada exclusiva de Máquina A" style="display:none">🗑️ Limpar Planilha</button>
+          </div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <input class="sinp" id="maquinas-a-search" placeholder="BUSCAR SELB OU EQUIPAMENTO..." oninput="renderMaquinasAView()" style="width:260px">
-          <button onclick="renderMaquinasAView()" style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--muted);font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer">🔄 Atualizar</button>
-          <button onclick="fluxolabLimparMaquinasA()" style="background:rgba(242,87,87,.15);border:1px solid rgba(242,87,87,.4);color:var(--danger);border-radius:9px;font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer" title="Confere e remove dos bolsões do FluxoLAB os equipamentos enviados para Máquinas A nos últimos 7 dias">🧹 Limpar Bolsões (7d)</button>
-          <button onclick="abrirModalLogsPecas()" style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--text);font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer">📝 Logs</button>
-          <button id="btn-bipar-maquinas-a" onclick="abrirModalBiparMaquinasA()" style="background:rgba(16,185,129,.18);border:1px solid rgba(16,185,129,.5);border-radius:9px;color:#10b981;font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer">📥 Bipar SELBs (Pietro)</button>
-          <label id="maquinaa-import-label" title="Planilha usada só para preencher o nome do equipamento ao registrar Máquina A — não altera a aba Equipamentos" style="display:none;background:var(--bg3);color:var(--text);border:1px solid var(--border2);border-radius:9px;font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer">
-            📄 Importar Planilha (Máquina A)
-            <input type="file" id="maquinaa-equip-file" accept=".xlsx,.xls,.csv" style="display:none" onchange="importMaquinaAEquipFile(this)">
-          </label>
-          <button id="maquinaa-import-clear-btn" onclick="limparMaquinaAEquipImport()" title="Remove a planilha importada exclusiva de Máquina A" style="display:none;background:rgba(242,87,87,.1);border:1px solid rgba(242,87,87,.35);border-radius:9px;color:var(--danger);font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer">🗑️ Limpar Planilha</button>
-          <button id="btn-add-maquina-a" onclick="abrirModalAdicionarMaquinaA()" style="background:rgba(79,142,247,.15);border:1px solid rgba(79,142,247,.4);border-radius:9px;color:var(--accent);font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer;display:none">+ Registrar Máquina A</button>
-        </div>
+
+        <!-- KPI row -->
+        <div id="maquinas-a-kpi" class="ma-kpi-grid"></div>
       </div>
 
-      <!-- KPI row -->
-      <div id="maquinas-a-kpi" style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:18px"></div>
+      <!-- Tabela + barra de busca e filtros -->
+      <div class="ma-table-card">
+        <div class="ma-filter-bar">
+          <div class="ma-filter-left">
+            <div class="ma-search-box">
+              <span class="ma-search-ic">🔍</span>
+              <input id="maquinas-a-search" placeholder="Buscar SELB, equipamento, obs..." oninput="renderMaquinasAView()">
+              <button type="button" id="maquinas-a-search-clear" class="ma-search-clear" onclick="window._maLimparBusca()" title="Limpar busca">✕</button>
+            </div>
+            <div id="maquinas-a-sector-pills" class="ma-sector-pills"></div>
+          </div>
+          <div class="ma-filter-right">
+            <select id="maquinas-a-sort" class="ma-sort-sel" onchange="renderMaquinasAView()" title="Ordenar registros">
+              <option value="recentes">Mais recentes</option>
+              <option value="antigas">Mais antigas</option>
+              <option value="selb">SELB (A–Z)</option>
+              <option value="equipamento">Equipamento (A–Z)</option>
+            </select>
+            <span id="maquinas-a-result-cnt" class="ma-result-count">0 registros</span>
+          </div>
+        </div>
 
-      <div style="background:var(--bg2);border:1px solid rgba(79,142,247,.25);border-radius:14px;padding:20px">
-        <div style="overflow-x:auto">
-          <table class="rtbl">
+        <div class="ma-table-scroll">
+          <table class="rtbl ma-table">
             <thead>
               <tr>
                 <th>SELB</th>
@@ -3367,7 +3464,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
                 <th>Data Registro</th>
                 <th>Registrado por</th>
                 <th>Observação</th>
-                <th style="width:160px">Ações</th>
+                <th class="ma-th-actions">Ações</th>
               </tr>
             </thead>
             <tbody id="maquinas-a-body"></tbody>
@@ -3378,28 +3475,33 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 
     <!-- SUB-VIEW: AGUARDANDO PEÇAS (espelhado) -->
     <div id="subview-pecas-a" style="display:none">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;flex-wrap:wrap;gap:10px">
-        <div>
-          <h2 style="font-size:19px;font-weight:800;color:#ffffff;letter-spacing:0.3px;-webkit-font-smoothing:antialiased">🛠️ SELBs Aguardando Peças</h2>
-          <p style="font-size:12px;color:var(--muted);margin-top:3px">Equipamentos finalizados com pendência de componentes</p>
-        </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);font-weight:600">
-            ATÉ
-            <input type="date" id="pecas-a-ate" class="sinp" style="width:150px;padding:7px 10px"
-              oninput="renderPecasSubView()">
-          </label>
-          <input class="sinp" id="pecas-a-search" placeholder="BUSCAR SELB OU NOME..." oninput="renderPecasSubView()" style="width:220px">
-          <button onclick="renderPecasSubView()" style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--muted);font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer">🔄 Atualizar</button>
-          <button onclick="abrirModalLogsPecas()" style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--text);font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer">📝 Logs</button>
+      <div class="ma-hero">
+        <div class="ma-hero-top">
+          <div class="ma-title-wrap">
+            <div class="ma-title-icon" style="color:#fbbf24;border-color:rgba(245,158,11,.45);background:rgba(245,158,11,.15)">🛠️</div>
+            <div>
+              <h2>SELBs Aguardando Peças</h2>
+              <p>Equipamentos finalizados com pendência de componentes</p>
+            </div>
+          </div>
+          <div class="ma-toolbar">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);font-weight:700">
+              ATÉ
+              <input type="date" id="pecas-a-ate" class="sinp" style="width:142px;height:34px;padding:0 10px"
+                oninput="renderPecasSubView()">
+            </label>
+            <input class="sinp" id="pecas-a-search" placeholder="Buscar SELB ou nome..." oninput="renderPecasSubView()" style="width:220px;height:34px">
+            <button class="ma-btn" onclick="renderPecasSubView()">🔄 Atualizar</button>
+            <button class="ma-btn" onclick="abrirModalLogsPecas()">📝 Logs</button>
+          </div>
         </div>
       </div>
       <!-- Painel de alertas de solicitações pendentes -->
-      <div id="pecas-a-solicitacoes-panel" style="display:none;background:rgba(245,166,35,.06);border:1px solid rgba(245,166,35,.35);border-radius:14px;padding:16px 18px;margin-bottom:16px"></div>
+      <div id="pecas-a-solicitacoes-panel" style="display:none;background:rgba(245,166,35,.06);border:1px solid rgba(245,166,35,.35);border-radius:14px;padding:16px 18px;margin-bottom:14px"></div>
 
-      <div style="background:var(--bg2);border:1px solid var(--border);border-radius:14px;padding:20px">
+      <div class="ma-table-card">
         <div style="overflow-x:auto">
-          <table class="rtbl">
+          <table class="rtbl ma-table">
             <thead>
               <tr>
                 <th style="width:44px;text-align:center">✓</th>
@@ -3411,7 +3513,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
                 <th>Duração</th>
                 <th>Comentário</th>
                 <th>Peças Solicitadas</th>
-                <th style="width:120px">Ação</th>
+                <th class="ma-th-actions">Ação</th>
               </tr>
             </thead>
             <tbody id="pecas-a-body"></tbody>
@@ -3657,31 +3759,19 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
         </div>
       </div>
       <div style="overflow-x:auto">
-        <table class="rtbl" style="display:table;width:100%;table-layout:fixed;border-collapse:collapse">
-          <colgroup>
-            <col style="width:32px">
-            <col style="width:85px">
-            <col style="width:125px">
-            <col style="width:395px">
-            <col style="width:85px">
-            <col style="width:115px">
-            <col style="width:55px">
-            <col style="width:60px">
-            <col style="width:90px">
-            <col>
-          </colgroup>
+        <table class="rtbl" id="qual-reg-table" style="display:table;width:100%;table-layout:auto;border-collapse:collapse">
           <thead>
             <tr>
-              <th style="width:32px;text-align:center;padding:7px 2px"><input type="checkbox" id="qual-folha-chk-all" onchange="qualToggleSelectAllFolhas(this.checked)" title="Selecionar/desmarcar todas visíveis para imprimir Folha em lote" style="width:14px;height:14px;cursor:pointer;accent-color:#38a169"></th>
-              <th style="width:85px;white-space:nowrap;padding:7px 6px;font-size:10px">DATA</th>
-              <th style="width:125px;white-space:nowrap;padding:7px 4px;font-size:10px">SELB</th>
-              <th style="width:395px;white-space:nowrap;padding:7px 4px;font-size:10px">AÇÃO</th>
-              <th style="width:85px;white-space:nowrap;padding:7px 6px 7px 10px;font-size:10px">RESPONSÁVEL</th>
-              <th style="width:115px;white-space:nowrap;text-align:right;padding:7px 6px;font-size:10px">CONTADOR PB/COR</th>
-              <th style="width:55px;white-space:nowrap;text-align:center;padding:7px 4px;font-size:10px">PEDIDO</th>
-              <th style="width:60px;white-space:nowrap;text-align:center;padding:7px 6px;font-size:10px">OBSERVAÇÃO</th>
-              <th style="width:90px;white-space:nowrap;text-align:center;padding:7px 6px;font-size:10px">STATUS</th>
-              <th style="padding:7px 8px;text-align:left;font-size:10px">EQUIPAMENTO</th>
+              <th style="width:32px;text-align:center;padding:7px 4px"><input type="checkbox" id="qual-folha-chk-all" onchange="qualToggleSelectAllFolhas(this.checked)" title="Selecionar/desmarcar todas visíveis para imprimir Folha em lote" style="width:14px;height:14px;cursor:pointer;accent-color:#38a169"></th>
+              <th style="white-space:nowrap;padding:7px 8px;font-size:10px">DATA</th>
+              <th style="white-space:nowrap;padding:7px 8px;font-size:10px">SELB</th>
+              <th style="white-space:nowrap;padding:7px 8px;font-size:10px">AÇÃO</th>
+              <th style="white-space:nowrap;padding:7px 10px;font-size:10px">RESPONSÁVEL</th>
+              <th style="white-space:nowrap;text-align:right;padding:7px 8px;font-size:10px">CONTADOR PB/COR</th>
+              <th style="white-space:nowrap;text-align:center;padding:7px 6px;font-size:10px">PEDIDO</th>
+              <th style="white-space:nowrap;text-align:center;padding:7px 8px;font-size:10px">OBSERVAÇÃO</th>
+              <th style="white-space:nowrap;text-align:center;padding:7px 8px;font-size:10px">STATUS</th>
+              <th style="min-width:220px;padding:7px 10px;text-align:left;font-size:10px">EQUIPAMENTO</th>
             </tr>
           </thead>
           <tbody id="qual-reg-body">
@@ -4050,7 +4140,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
     </div>
 
     <!-- Layout: painel de movimentação (esquerda) + grid dos bolsões (direita) -->
-    <div id="fluxolab-bolsoes-layout" style="display:grid;grid-template-columns:280px 1fr;gap:16px;align-items:start;min-height:0">
+    <div id="fluxolab-bolsoes-layout" style="display:grid;grid-template-columns:310px 1fr;gap:16px;align-items:start;min-height:0">
 
       <!-- ═══ PAINEL DE MOVIMENTAÇÃO ═══ -->
       <div style="position:sticky;top:16px;display:flex;flex-direction:column;gap:14px;min-width:0;align-self:start">
@@ -4113,7 +4203,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
             <!-- Seleção de destino -->
             <div>
               <label style="font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.07em;display:block;margin-bottom:8px">Destino</label>
-              <div style="display:flex;flex-direction:column;gap:5px" id="fmov-dest-list"></div>
+              <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px" id="fmov-dest-list"></div>
             </div>
 
             <div>
@@ -4309,7 +4399,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 
   <!-- ═══ BIP MOBILE — Movimentação rápida de SELBs, feita pra celular ═══ -->
   <!-- Reaproveita o card #fmov-panel-card do FluxoLAB (movido via JS) -->
-  <div class="view" id="view-bip-mobile" style="padding:18px 14px;max-width:480px;margin:0 auto">
+  <div class="view" id="view-bip-mobile" style="padding:18px 14px;max-width:540px;margin:0 auto">
     <div style="margin-bottom:14px">
       <h2 style="font-size:19px;font-weight:800;color:var(--text);margin:0;display:flex;align-items:center;gap:8px">📱 Bip Mobile</h2>
       <p style="font-size:12px;color:var(--muted);margin:4px 0 0">Movimentação rápida de SELBs entre bolsões.</p>
@@ -5176,7 +5266,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.19.1/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="supabase-compat-shim.js?v=6"></script>
-<script src="app.js?v=128"></script>
+<script src="app.js?v=133"></script>
 <script src="manutencao.js?v=2"></script>
 <script src="admin-badges.js?v=1"></script>
 <script src="topbar-tabs.js?v=3"></script>

@@ -18022,7 +18022,13 @@ async function parseXLSX(file){
 }
 
 // ── Render equipamentos table ─────────────────────────────────────────────────
-// ── Badges das até 3 planilhas de equipamentos ────────────────────────────────
+window._equipLimparBusca = function(){
+  const inp = document.getElementById('equip-search');
+  if(inp){ inp.value = ''; inp.focus(); }
+  renderEquipTable();
+};
+
+// ── Cards das até 3 planilhas de equipamentos ─────────────────────────────────
 function _equipUpdateImportBadge(){
   const el = document.getElementById('equip-import-ts');
   if (!el) return;
@@ -18037,8 +18043,8 @@ function _equipUpdateImportBadge(){
     else btnTextEl.textContent = '📂 Substituir planilha (3/3)';
   }
 
-  if (!activeSlots.length) {
-    el.innerHTML = '<span style="font-style:italic;opacity:.6">Nenhuma planilha importada (0/3)</span>';
+  if (!activeSlots.length && !canManage) {
+    el.innerHTML = '<span style="font-size:11.5px;color:var(--muted);font-style:italic;opacity:.7">Nenhuma planilha importada (0/3)</span>';
     return;
   }
 
@@ -18049,18 +18055,32 @@ function _equipUpdateImportBadge(){
       const d = new Date(info.ts);
       const data = d.toLocaleDateString('pt-BR');
       const hora = d.toLocaleTimeString('pt-BR', { hour:'2-digit', minute:'2-digit' });
-      const user = info.user ? ` por <b style="color:var(--text)">${info.user}</b>` : '';
-      const cnt  = (info.count !== undefined) ? ` &nbsp;·&nbsp; <span style="color:var(--text)">${info.count} equip.</span>` : '';
-      const fn   = info.fileName ? ` <span style="color:var(--text);opacity:.85" title="${info.fileName.replace(/"/g, '&quot;')}">(${info.fileName.length > 22 ? info.fileName.slice(0, 20) + '…' : info.fileName})</span>` : '';
+      const user = info.user ? ` · <b>${esc(info.user)}</b>` : '';
+      const cnt  = (info.count !== undefined) ? `<span class="eq-slot-cnt">${Number(info.count).toLocaleString('pt-BR')} equip.</span>` : '';
+      const fn   = info.fileName ? `<span class="eq-slot-file" title="${esc(info.fileName)}">${esc(info.fileName)}</span>` : '';
       const isFiltered = window._equipSlotFilter === s;
-      const filterStyle = isFiltered ? `box-shadow:0 0 0 2px ${col.fg};` : '';
       const actions = canManage
-        ? ` <button type="button" onclick="event.stopPropagation();triggerEquipSlotImport(${s})" title="Substituir Planilha ${s}" style="background:rgba(255,255,255,.08);border:1px solid ${col.border};border-radius:10px;color:${col.fg};font-size:10px;font-weight:700;padding:1px 6px;cursor:pointer;margin-left:4px">🔄</button>` +
-          `<button type="button" onclick="event.stopPropagation();removeEquipSlot(${s})" title="Remover apenas a Planilha ${s}" style="background:rgba(242,87,87,.14);border:1px solid rgba(242,87,87,.35);border-radius:10px;color:var(--danger);font-size:10px;font-weight:700;padding:1px 6px;cursor:pointer;margin-left:2px">✕</button>`
+        ? `<div class="eq-slot-acts">` +
+            `<button type="button" class="eq-slot-btn" onclick="event.stopPropagation();triggerEquipSlotImport(${s})" title="Substituir Planilha ${s}">🔄</button>` +
+            `<button type="button" class="eq-slot-btn is-del" onclick="event.stopPropagation();removeEquipSlot(${s})" title="Remover apenas a Planilha ${s}">✕</button>` +
+          `</div>`
         : '';
-      return `<span onclick="toggleEquipSlotFilter(${s})" title="Clique para filtrar pela Planilha ${s}" style="display:inline-flex;align-items:center;gap:4px;background:${col.bg};border:1px solid ${col.border};border-radius:20px;padding:3px 10px;font-size:11px;font-weight:600;color:${col.fg};white-space:nowrap;cursor:pointer;${filterStyle}">📂 <b>Planilha ${s}</b>${fn}: ${data} às ${hora}${user}${cnt}${actions}</span>`;
+      return `<div class="eq-slot-card${isFiltered ? ' is-active' : ''}" onclick="toggleEquipSlotFilter(${s})" title="Clique para filtrar pela Planilha ${s}" style="--slot-fg:${col.fg};--slot-bg:${col.bg};--slot-bd:${col.border}">
+        <div class="eq-slot-info">
+          <div class="eq-slot-head">
+            <span class="eq-slot-title">📂 Planilha ${s}</span>
+            ${cnt}
+            ${fn}
+          </div>
+          <div class="eq-slot-meta">${data} às ${hora}${user}</div>
+        </div>
+        ${actions}
+      </div>`;
     } else if(canManage){
-      return `<span onclick="triggerEquipSlotImport(${s})" title="Clique para importar uma nova planilha na posição ${s} sem remover as anteriores" style="display:inline-flex;align-items:center;gap:5px;background:rgba(255,255,255,.03);border:1px dashed var(--border2);border-radius:20px;padding:3px 10px;font-size:11px;font-weight:600;color:var(--muted);white-space:nowrap;cursor:pointer">➕ Planilha ${s}: disponível</span>`;
+      return `<div class="eq-slot-empty" onclick="triggerEquipSlotImport(${s})" title="Clique para importar uma nova planilha na posição ${s} sem remover as anteriores">
+        <span>＋ Planilha ${s}</span>
+        <span style="opacity:.65;font-weight:500">· disponível</span>
+      </div>`;
     }
     return '';
   }).filter(Boolean).join('');
@@ -18087,8 +18107,18 @@ async function _equipLoadImportTs(){
 
 function renderEquipTable(){
   _equipUpdateImportBadge();
-  const q = (document.getElementById('equip-search')?.value||'').toUpperCase();
+  const q = (document.getElementById('equip-search')?.value||'').toUpperCase().trim();
+  const clearBtn = document.getElementById('equip-search-clear');
+  if(clearBtn) clearBtn.style.display = q ? 'inline-flex' : 'none';
+
   const slotFilter = window._equipSlotFilter || null;
+  const allKeys = Object.keys(equipamentos);
+  const total = allKeys.length;
+  let manualCount = 0;
+  for(let i = 0; i < allKeys.length; i++){
+    if(_equipManualInfo[allKeys[i]]) manualCount++;
+  }
+
   const entries = Object.entries(equipamentos)
     .filter(([k,v]) => {
       if(slotFilter === 'manual'){
@@ -18098,81 +18128,142 @@ function renderEquipTable(){
         const kSlot = (_equipSlots[k] >= 1 && _equipSlots[k] <= 3) ? _equipSlots[k] : 1;
         if(kSlot !== slotFilter) return false;
       }
-      return !q || k.includes(q) || v.toUpperCase().includes(q) || (getEquipSerie(k) || '').toUpperCase().includes(q) || (getEquipSku(k) || '').toUpperCase().includes(q) || (getEquipUnitizador(k) || '').toUpperCase().includes(q);
+      return !q || k.includes(q) || (v||'').toUpperCase().includes(q) || (getEquipSerie(k) || '').toUpperCase().includes(q) || (getEquipSku(k) || '').toUpperCase().includes(q) || (getEquipUnitizador(k) || '').toUpperCase().includes(q);
     })
     .sort((a,b) => a[0].localeCompare(b[0]));
 
-  // Stats
-  const total = Object.keys(equipamentos).length;
+  // KPIs compactos clicáveis
   const slotsMeta = _equipGetSlotsMeta();
+  const filterLabel = slotFilter === 'manual' ? 'Manuais' : (slotFilter ? `Planilha ${slotFilter}` : '');
+
   const slotCardsHtml = [1, 2, 3].map(s => {
     if(!slotsMeta[s]) return '';
     const col = _EQUIP_SLOT_COLORS[s] || _EQUIP_SLOT_COLORS[1];
     const isAct = slotFilter === s;
     return `
-    <div class="sum-card" onclick="toggleEquipSlotFilter(${s})" title="Clique para filtrar pela Planilha ${s}" style="padding:10px 16px;cursor:pointer;border-color:${isAct ? col.fg : ''};background:${isAct ? col.bg : ''}">
-      <div class="slbl" style="color:${col.fg}">Planilha ${s}</div>
-      <div class="sval" style="color:${col.fg};font-size:18px">${slotsMeta[s].count || 0}</div>
-    </div>`;
+      <div class="ma-kpi-card eq-kpi-clickable${isAct ? ' is-active' : ''}" onclick="toggleEquipSlotFilter(${s})" title="Clique para filtrar pela Planilha ${s}" style="--kpi-c:${col.fg}">
+        <div class="ma-kpi-ic">📂</div>
+        <div class="ma-kpi-body">
+          <div class="ma-kpi-lbl">Planilha ${s}</div>
+          <div class="ma-kpi-val">${Number(slotsMeta[s].count || 0).toLocaleString('pt-BR')}</div>
+        </div>
+      </div>`;
   }).join('');
 
-  document.getElementById('equip-stats').innerHTML = `
-    <div class="sum-card" onclick="if(window._equipSlotFilter){window._equipSlotFilter=null;renderEquipTable();}" title="Mostrar todos os equipamentos" style="padding:10px 16px;cursor:pointer">
-      <div class="slbl">Total cadastrado</div>
-      <div class="sval" style="color:var(--accent);font-size:18px">${total}</div>
-    </div>
-    <div class="sum-card" style="padding:10px 16px">
-      <div class="slbl">Exibindo${slotFilter ? ` (Planilha ${slotFilter})` : ''}</div>
-      <div class="sval" style="color:var(--muted);font-size:18px">${entries.length}</div>
-    </div>${slotCardsHtml}`;
+  const manualCardHtml = manualCount > 0 ? `
+    <div class="ma-kpi-card eq-kpi-clickable${slotFilter === 'manual' ? ' is-active' : ''}" onclick="toggleEquipSlotFilter('manual')" title="Clique para filtrar apenas cadastros manuais (protegidos por 10 dias)" style="--kpi-c:#f59e0b">
+      <div class="ma-kpi-ic">✋</div>
+      <div class="ma-kpi-body">
+        <div class="ma-kpi-lbl">Manuais</div>
+        <div class="ma-kpi-val">${manualCount.toLocaleString('pt-BR')}</div>
+      </div>
+    </div>` : '';
+
+  const statsEl = document.getElementById('equip-stats');
+  if(statsEl){
+    statsEl.innerHTML = `
+      <div class="ma-kpi-card eq-kpi-clickable${!slotFilter ? ' is-active' : ''}" onclick="if(window._equipSlotFilter){window._equipSlotFilter=null;renderEquipTable();}" title="Mostrar todos os equipamentos" style="--kpi-c:#10b981">
+        <div class="ma-kpi-ic">📦</div>
+        <div class="ma-kpi-body">
+          <div class="ma-kpi-lbl">Total Cadastrado</div>
+          <div class="ma-kpi-val">${total.toLocaleString('pt-BR')}</div>
+        </div>
+      </div>
+      <div class="ma-kpi-card" style="--kpi-c:#22d3ee">
+        <div class="ma-kpi-ic">👁️</div>
+        <div class="ma-kpi-body">
+          <div class="ma-kpi-lbl">Exibindo${filterLabel ? ` · ${filterLabel}` : ''}</div>
+          <div class="ma-kpi-val">${entries.length.toLocaleString('pt-BR')}</div>
+        </div>
+      </div>${slotCardsHtml}${manualCardHtml}`;
+  }
+
+  // Pills de filtro rápido na barra da tabela
+  const pillsEl = document.getElementById('equip-filter-pills');
+  if(pillsEl){
+    const allPill = `<button type="button" class="ma-pill${!slotFilter ? ' is-active' : ''}" onclick="if(window._equipSlotFilter){window._equipSlotFilter=null;renderEquipTable();}">Todos <span class="ma-pill-cnt">${total}</span></button>`;
+    const sPills = [1, 2, 3].map(s => {
+      if(!slotsMeta[s]) return '';
+      const act = slotFilter === s ? ' is-active' : '';
+      return `<button type="button" class="ma-pill${act}" onclick="toggleEquipSlotFilter(${s})">P${s} <span class="ma-pill-cnt">${slotsMeta[s].count || 0}</span></button>`;
+    }).join('');
+    const mPill = manualCount > 0
+      ? `<button type="button" class="ma-pill${slotFilter === 'manual' ? ' is-active' : ''}" onclick="toggleEquipSlotFilter('manual')">✋ Manuais <span class="ma-pill-cnt">${manualCount}</span></button>`
+      : '';
+    pillsEl.innerHTML = allPill + sPills + mPill;
+  }
+
+  const resCntEl = document.getElementById('equip-result-cnt');
+  if(resCntEl){
+    resCntEl.textContent = entries.length === total
+      ? `${total.toLocaleString('pt-BR')} equipamento${total === 1 ? '' : 's'}`
+      : `${entries.length.toLocaleString('pt-BR')} de ${total.toLocaleString('pt-BR')}`;
+  }
 
   const tbody = document.getElementById('equip-body');
+  if(!tbody) return;
   if(!entries.length){
-    tbody.innerHTML = `<tr><td colspan="7" class="empty">${total===0?'Nenhum equipamento cadastrado. Importe uma planilha para começar.':'Nenhum resultado para a busca.'}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="empty" style="padding:36px 16px">${total===0?'Nenhum equipamento cadastrado. Importe uma planilha para começar.':'Nenhum equipamento encontrado para os filtros aplicados.'}</td></tr>`;
     return;
   }
+  const canManage = (typeof currentUser !== 'undefined' && currentUser && (currentUser.isAdmin || currentUser.sector === 'PCP'));
+  const nowMs = Date.now();
+
   tbody.innerHTML = entries.map(([selb, nome]) => {
-    const selbEsc = selb.replace(/'/g, "\\'");
-    const nomeEsc = (nome||'').replace(/'/g, "\\'");
+    const selbEsc = selb.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const nomeEsc = (nome||'').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     const _manualCriadoEm = _equipManualInfo[selb];
-    const _manualBadge = _manualCriadoEm
+    const _originBadge = _manualCriadoEm
       ? (() => {
-          const _diasRestantes = Math.max(0, Math.ceil((EQUIP_MANUAL_GRACE_MS - (Date.now() - _manualCriadoEm)) / 86400000));
-          return ` <span class="pinbadge" title="Cadastro manual — some da lista em ${_diasRestantes} dia(s) se não constar na próxima planilha importada" style="background:rgba(245,166,35,0.12);color:var(--warn);border:1px solid rgba(245,166,35,0.35);font-size:10px">✋ manual · ${_diasRestantes}d</span>`;
+          const _diasRestantes = Math.max(0, Math.ceil((EQUIP_MANUAL_GRACE_MS - (nowMs - _manualCriadoEm)) / 86400000));
+          return `<span class="eq-origin-badge" title="Cadastro manual — protegido por mais ${_diasRestantes} dia(s)" style="background:rgba(245,166,35,0.14);color:#fbbf24;border:1px solid rgba(245,166,35,0.38)">✋ ${_diasRestantes}d</span>`;
         })()
       : (() => {
           const sNum = (_equipSlots[selb] >= 1 && _equipSlots[selb] <= 3) ? _equipSlots[selb] : 1;
           const col = _EQUIP_SLOT_COLORS[sNum] || _EQUIP_SLOT_COLORS[1];
-          return ` <span class="pinbadge" title="Importado na Planilha ${sNum}" style="background:${col.bg};color:${col.fg};border:1px solid ${col.border};font-size:10px">P${sNum}</span>`;
+          return `<span class="eq-origin-badge" title="Importado na Planilha ${sNum}" style="background:${col.bg};color:${col.fg};border:1px solid ${col.border}">P${sNum}</span>`;
         })();
+
+    const serieVal = getEquipSerie(selb);
+    const skuVal   = getEquipSku(selb);
+    const unitVal  = getEquipUnitizador(selb);
+
+    const selbPrintBtn = (() => {
+      const st = (typeof _equipGetSelbPrintState === 'function') ? _equipGetSelbPrintState(selb) : null;
+      if(st && st.isLast){
+        const hr = st.ts ? new Date(st.ts).toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'}) : '';
+        return `<button class="ma-act-btn eq-act-selb-last" onclick="equipImprimirSelb('${selbEsc}')" title="Último SELB impresso${hr ? ' às ' + hr : ''} — clique para reimprimir">🖨️✓ ÚLTIMO</button>`;
+      } else if(st && st.printed){
+        const hr = st.ts ? new Date(st.ts).toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'}) : '';
+        return `<button class="ma-act-btn eq-act-selb-ok" onclick="equipImprimirSelb('${selbEsc}')" title="SELB já impresso${hr ? ' às ' + hr : ''} — clique para reimprimir">✓ Impresso</button>`;
+      }
+      return `<button class="ma-act-btn eq-act-selb" onclick="equipImprimirSelb('${selbEsc}')" title="Imprimir SELB direto (padrão selbetti 8x3cm)">🖨️ SELB</button>`;
+    })();
+
     return `<tr>
-    <td><span class="pinbadge" style="font-size:12px">${selb}</span>${_manualBadge}</td>
-    <td style="font-weight:500">${nome}</td>
-    <td style="font-family:var(--mono);font-size:12px">${getEquipSerie(selb) || '—'}</td>
-    <td style="font-family:var(--mono);font-size:12px">${getEquipSku(selb) || '—'}</td>
-    <td><span class="pinbadge" style="background:rgba(167,139,250,0.1);color:var(--purple);border:1px solid rgba(167,139,250,0.3);font-size:11px">${getEquipUnitizador(selb) || '—'}</span></td>
-    <td>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button onclick="qualGerarEtiquetaUnica('${selbEsc}')" title="Gerar etiqueta" style="background:rgba(167,139,250,0.12);border:1px solid rgba(167,139,250,0.4);border-radius:7px;color:var(--purple);font-size:11px;font-weight:700;padding:4px 10px;cursor:pointer">🏷️ Etiqueta</button>
-        ${(() => {
-          const st = (typeof _equipGetSelbPrintState === 'function') ? _equipGetSelbPrintState(selb) : null;
-          if(st && st.isLast){
-            const hr = st.ts ? new Date(st.ts).toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'}) : '';
-            return `<button onclick="equipImprimirSelb('${selbEsc}')" title="Último SELB impresso${hr ? ' às ' + hr : ''} — clique para reimprimir" style="background:rgba(34,211,238,0.20);border:1.5px solid #22d3ee;border-radius:7px;color:#22d3ee;font-size:11px;font-weight:800;padding:4px 10px;cursor:pointer;box-shadow:0 0 10px rgba(34,211,238,0.35)">🖨️✓ SELB • ÚLTIMO</button>`;
-          } else if(st && st.printed){
-            const hr = st.ts ? new Date(st.ts).toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'}) : '';
-            return `<button onclick="equipImprimirSelb('${selbEsc}')" title="SELB já impresso${hr ? ' às ' + hr : ''} — clique para reimprimir" style="background:rgba(74,222,128,0.18);border:1px solid rgba(74,222,128,0.5);border-radius:7px;color:#4ade80;font-size:11px;font-weight:700;padding:4px 10px;cursor:pointer">✓ SELB Impresso</button>`;
-          }
-          return `<button onclick="equipImprimirSelb('${selbEsc}')" title="Imprimir SELB direto (padrão selbetti 8x3cm)" style="background:rgba(28,107,69,0.12);border:1px solid rgba(28,107,69,0.4);border-radius:7px;color:#1c6b45;font-size:11px;font-weight:700;padding:4px 10px;cursor:pointer">🖨️ Imprimir SELB</button>`;
-        })()}
-      </div>
-    </td>
-    <td>${(typeof currentUser !== 'undefined' && currentUser && (currentUser.isAdmin || currentUser.sector === 'PCP')) ? `<div class="tbl-acts">
-      <button class="tbtn" onclick="openEditEquip('${selbEsc}')">Editar</button>
-      <button class="tbtn" onclick="registrarEquipamentoPerdido('${selbEsc}', '${nomeEsc}')" style="background:rgba(242,87,87,.10);border-color:rgba(242,87,87,.3);color:var(--danger)" title="Registrar como máquina perdida">🔍 Perdida</button>
-      <button class="tbtn del" onclick="deleteEquip('${selbEsc}')">Remover</button>
-    </div>` : ''}</td>
-  </tr>`;
+      <td class="ma-selb-cell">
+        <div class="ma-selb-wrap">
+          <span class="ma-selb-code">${esc(selb)}</span>
+          <button type="button" class="ma-copy-btn" onclick="window._maCopiarSelb('${selbEsc}',this)" title="Copiar SELB">⧉</button>
+          ${_originBadge}
+        </div>
+      </td>
+      <td class="ma-equip-cell">${esc(nome || '—')}</td>
+      <td class="eq-mono-cell">${serieVal ? esc(serieVal) : '<span class="eq-dim">—</span>'}</td>
+      <td class="eq-mono-cell">${skuVal ? esc(skuVal) : '<span class="eq-dim">—</span>'}</td>
+      <td style="white-space:nowrap">${unitVal ? `<span class="eq-unit-pill">${esc(unitVal)}</span>` : '<span class="eq-dim">—</span>'}</td>
+      <td style="white-space:nowrap">
+        <div class="ma-actions" style="justify-content:flex-start">
+          <button class="ma-act-btn ma-act-etq" onclick="qualGerarEtiquetaUnica('${selbEsc}')" title="Gerar etiqueta">🏷️ Etiqueta</button>
+          ${selbPrintBtn}
+        </div>
+      </td>
+      <td class="ma-actions-cell">${canManage ? `<div class="ma-actions">
+        <button class="ma-act-btn ma-act-edit" onclick="openEditEquip('${selbEsc}')" title="Editar equipamento">✏️ Editar</button>
+        <button class="ma-act-btn eq-act-lost" onclick="registrarEquipamentoPerdido('${selbEsc}', '${nomeEsc}')" title="Registrar como máquina perdida">🔍 Perdida</button>
+        <button class="ma-act-btn ma-act-del" onclick="deleteEquip('${selbEsc}')" title="Remover equipamento">🗑️</button>
+      </div>` : ''}</td>
+    </tr>`;
   }).join('');
 }
 
@@ -19475,16 +19566,15 @@ let _maquinasARtHandle = null;
 
 // ── Sub-tab intercalável ──────────────────────────────────────────────────
 function setMaquinasASubTab(tab, btn){
-  document.getElementById('subview-maquinas-a').style.display = tab === 'maquinas-a' ? '' : 'none';
-  document.getElementById('subview-pecas-a').style.display    = tab === 'pecas'      ? '' : 'none';
+  const svMa = document.getElementById('subview-maquinas-a');
+  const svPc = document.getElementById('subview-pecas-a');
+  if(svMa) svMa.style.display = tab === 'maquinas-a' ? '' : 'none';
+  if(svPc) svPc.style.display = tab === 'pecas'      ? '' : 'none';
 
-  // Estilo dos botões
-  const active   = 'background:var(--accent);color:#fff;border:none;';
-  const inactive = 'background:var(--bg2);color:var(--muted);border:1px solid var(--border);';
-  document.getElementById('subtab-maquinas-a').style.cssText = (tab === 'maquinas-a' ? active : inactive) +
-    'border-radius:100px;font-family:var(--font);font-size:13px;font-weight:600;padding:8px 22px;cursor:pointer;transition:all .2s';
-  document.getElementById('subtab-pecas-a').style.cssText = (tab === 'pecas' ? active : inactive) +
-    'border-radius:100px;font-family:var(--font);font-size:13px;font-weight:600;padding:8px 22px;cursor:pointer;transition:all .2s';
+  const tMa = document.getElementById('subtab-maquinas-a');
+  const tPc = document.getElementById('subtab-pecas-a');
+  if(tMa) tMa.classList.toggle('is-active', tab === 'maquinas-a');
+  if(tPc) tPc.classList.toggle('is-active', tab === 'pecas');
 
   if(tab === 'pecas') renderPecasSubView();
   else renderMaquinasAView();
@@ -19844,10 +19934,45 @@ async function salvarMaquinaA(){
   setBtn(false, txtOriginal);
 }
 
+window._maSectorFilter = window._maSectorFilter || '';
+window._maOnlyPecas    = !!window._maOnlyPecas;
+window._maSetSectorFilter = function(sec){
+  window._maSectorFilter = (window._maSectorFilter === sec) ? '' : sec;
+  renderMaquinasAView();
+};
+window._maToggleOnlyPecas = function(){
+  window._maOnlyPecas = !window._maOnlyPecas;
+  renderMaquinasAView();
+};
+window._maLimparBusca = function(){
+  const inp = document.getElementById('maquinas-a-search');
+  if(inp){ inp.value = ''; inp.focus(); }
+  renderMaquinasAView();
+};
+window._maCopiarSelb = function(selb, btn){
+  const ok = function(){
+    if(!btn) return;
+    const orig = btn.textContent;
+    btn.textContent = '✓';
+    btn.style.color = '#34d399';
+    btn.style.borderColor = 'rgba(16,185,129,.6)';
+    setTimeout(function(){ btn.textContent = orig; btn.style.color = ''; btn.style.borderColor = ''; }, 1300);
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(selb).then(ok).catch(function(){});
+  }
+};
+
 // ── Renderiza a lista de Máquinas A ─────────────────────────────────────
 function renderMaquinasAView(){
   const tbody  = document.getElementById('maquinas-a-body');
   const kpiEl  = document.getElementById('maquinas-a-kpi');
+  const pillsEl = document.getElementById('maquinas-a-sector-pills');
+  const resCntEl = document.getElementById('maquinas-a-result-cnt');
+  const subCntEl = document.getElementById('maquinas-a-subtab-cnt');
+  const clearBtn = document.getElementById('maquinas-a-search-clear');
+  if(!tbody) return;
+
   const isAdmin = currentUser && currentUser.isAdmin;
   const podeRegistrarMaquinaA = currentUser && (currentUser.isAdmin || currentUser.sector === 'PCP' || currentUser.sector === 'DESMEMBRAMENTO');
 
@@ -19855,85 +19980,195 @@ function renderMaquinasAView(){
   if(btnAdd) btnAdd.style.display = podeRegistrarMaquinaA ? '' : 'none';
   toggleMaquinaAImportUI(isAdmin);
 
-  const q = (document.getElementById('maquinas-a-search')?.value || '').toUpperCase().trim();
+  const searchInp = document.getElementById('maquinas-a-search');
+  const q = (searchInp?.value || '').toUpperCase().trim();
+  if(clearBtn) clearBtn.style.display = q ? 'inline-flex' : 'none';
+
+  const sortMode = document.getElementById('maquinas-a-sort')?.value || 'recentes';
+
+  // Pré-indexa solicitações de peças por SELB (O(N))
+  const pecasBySelb = Object.create(null);
+  Object.values(_solicitacoesPecas || {}).forEach(function(p){
+    if(!p || !p.selb) return;
+    const k = String(p.selb).toUpperCase().trim();
+    if(!k) return;
+    pecasBySelb[k] = (pecasBySelb[k] || 0) + 1;
+  });
 
   const todas = Object.entries(_maquinasA)
-    .filter(([, m]) => m.status === 'ativa')
-    .map(([id, m]) => ({ id, ...m }));
+    .filter(([, m]) => m && m.status === 'ativa')
+    .map(([id, m]) => {
+      const selbUp = String(m.selb || '').toUpperCase().trim();
+      return { id, ...m, _pecasCnt: pecasBySelb[selbUp] || 0, _ts: new Date(m.registradoEm).getTime() || 0 };
+    });
 
-  const filtradas = q
-    ? todas.filter(m => m.selb.includes(q) || (m.equipamento || '').toUpperCase().includes(q))
-    : todas;
+  if(subCntEl) subCntEl.textContent = todas.length;
 
-  // KPIs
+  // Contagem por setor
+  const sectorCounts = Object.create(null);
+  let comPecasCount = 0;
+  todas.forEach(m => {
+    const s = (m.setor || '').trim();
+    if(s && s !== '—') sectorCounts[s] = (sectorCounts[s] || 0) + 1;
+    if(m._pecasCnt > 0) comPecasCount++;
+  });
+  const setoresOrdenados = Object.keys(sectorCounts).sort((a, b) => sectorCounts[b] - sectorCounts[a]);
+
+  // Se o setor selecionado não existe mais, limpa
+  if(window._maSectorFilter && !sectorCounts[window._maSectorFilter]){
+    window._maSectorFilter = '';
+  }
+
+  // Filtragem
+  const filtradas = todas.filter(m => {
+    if(window._maSectorFilter && (m.setor || '').trim() !== window._maSectorFilter) return false;
+    if(window._maOnlyPecas && m._pecasCnt === 0) return false;
+    if(!q) return true;
+    return (m.selb || '').toUpperCase().includes(q)
+      || (m.equipamento || '').toUpperCase().includes(q)
+      || (m.observacao || '').toUpperCase().includes(q)
+      || (m.setor || '').toUpperCase().includes(q)
+      || (m.registradoPor || '').toUpperCase().includes(q);
+  });
+
+  // Ordenação
+  filtradas.sort((a, b) => {
+    if(sortMode === 'antigas')     return a._ts - b._ts;
+    if(sortMode === 'selb')        return String(a.selb || '').localeCompare(String(b.selb || ''));
+    if(sortMode === 'equipamento') return String(a.equipamento || '').localeCompare(String(b.equipamento || ''));
+    return b._ts - a._ts; // recentes
+  });
+
+  // KPIs compactos
   if(kpiEl){
     const totalAtivas = todas.length;
-    const setores = [...new Set(todas.map(m => m.setor).filter(s => s && s !== '—'))];
-    const maisRecente = todas.sort((a,b) => new Date(b.registradoEm) - new Date(a.registradoEm))[0];
+    const maisRecente = todas.reduce((best, cur) => (!best || cur._ts > best._ts) ? cur : best, null);
+    const ultData = maisRecente && maisRecente._ts
+      ? new Date(maisRecente._ts).toLocaleDateString('pt-BR')
+      : '—';
+    const ultSub = maisRecente && maisRecente._ts
+      ? new Date(maisRecente._ts).toLocaleTimeString('pt-BR', { hour:'2-digit', minute:'2-digit' }) + ' · ' + esc(maisRecente.selb || '')
+      : 'sem registros';
+    const isFiltered = filtradas.length !== totalAtivas;
 
     kpiEl.innerHTML = `
-      <div class="sum-card" style="border-color:rgba(79,142,247,.2)">
-        <div class="slbl">Total Máquinas A</div>
-        <div class="sval" style="color:var(--accent)">${totalAtivas}</div>
+      <div class="ma-kpi-card" style="--kpi-c:#10b981">
+        <div class="ma-kpi-ic">🅰️</div>
+        <div class="ma-kpi-body">
+          <div class="ma-kpi-lbl">Total Máquinas A</div>
+          <div class="ma-kpi-val">${totalAtivas}${isFiltered ? `<span class="ma-kpi-sub">(${filtradas.length} visíveis)</span>` : ''}</div>
+        </div>
       </div>
-      <div class="sum-card" style="border-color:rgba(245,166,35,.2)">
-        <div class="slbl">Setores</div>
-        <div class="sval" style="color:var(--warn)">${setores.length || 0}</div>
+      <div class="ma-kpi-card" style="--kpi-c:#e879f9">
+        <div class="ma-kpi-ic">🔩</div>
+        <div class="ma-kpi-body">
+          <div class="ma-kpi-lbl">Com Peças</div>
+          <div class="ma-kpi-val">${comPecasCount}<span class="ma-kpi-sub">com solicitação</span></div>
+        </div>
       </div>
-      <div class="sum-card" style="border-color:rgba(61,214,140,.2)">
-        <div class="slbl">Último registro</div>
-        <div class="sval" style="font-size:12px;color:var(--accent2)">${maisRecente ? new Date(maisRecente.registradoEm).toLocaleDateString('pt-BR') : '—'}</div>
+      <div class="ma-kpi-card" style="--kpi-c:#f59e0b">
+        <div class="ma-kpi-ic">🏭</div>
+        <div class="ma-kpi-body">
+          <div class="ma-kpi-lbl">Setores Ativos</div>
+          <div class="ma-kpi-val">${setoresOrdenados.length}</div>
+        </div>
+      </div>
+      <div class="ma-kpi-card" style="--kpi-c:#22d3ee">
+        <div class="ma-kpi-ic">🕒</div>
+        <div class="ma-kpi-body">
+          <div class="ma-kpi-lbl">Último Registro</div>
+          <div class="ma-kpi-val" style="font-size:15px">${ultData}<span class="ma-kpi-sub">${ultSub}</span></div>
+        </div>
       </div>`;
   }
 
+  // Pills de filtro rápido por setor + peças
+  if(pillsEl){
+    const allPill = `<button type="button" class="ma-pill${!window._maSectorFilter ? ' is-active' : ''}" onclick="window._maSetSectorFilter('')">Todos <span class="ma-pill-cnt">${todas.length}</span></button>`;
+    const secPills = setoresOrdenados.map(s => {
+      const sEsc = s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const active = window._maSectorFilter === s ? ' is-active' : '';
+      return `<button type="button" class="ma-pill${active}" onclick="window._maSetSectorFilter('${sEsc}')">${esc(s)} <span class="ma-pill-cnt">${sectorCounts[s]}</span></button>`;
+    }).join('');
+    const pecasPill = comPecasCount > 0
+      ? `<button type="button" class="ma-pill ma-pill-pecas${window._maOnlyPecas ? ' is-active' : ''}" onclick="window._maToggleOnlyPecas()" title="Mostrar apenas Máquinas A com peças solicitadas">🔩 Com peças <span class="ma-pill-cnt">${comPecasCount}</span></button>`
+      : '';
+    pillsEl.innerHTML = allPill + secPills + pecasPill;
+  }
+
+  if(resCntEl){
+    resCntEl.textContent = filtradas.length === todas.length
+      ? `${todas.length} registro${todas.length === 1 ? '' : 's'}`
+      : `${filtradas.length} de ${todas.length}`;
+  }
+
   if(!filtradas.length){
-    tbody.innerHTML = `<tr><td colspan="7" class="empty">${
-      q ? 'Nenhuma Máquina A encontrada para a busca.' : '✅ Nenhuma Máquina A registrada.'
+    tbody.innerHTML = `<tr><td colspan="7" class="empty" style="padding:36px 16px">${
+      (q || window._maSectorFilter || window._maOnlyPecas)
+        ? 'Nenhuma Máquina A encontrada para os filtros aplicados.'
+        : '✅ Nenhuma Máquina A registrada.'
     }</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = filtradas.map(m => {
-    const dt = new Date(m.registradoEm);
-    const dataStr = dt.toLocaleDateString('pt-BR') + ' ' + dt.toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'});
-    const selbEsc = (m.selb || '').replace(/'/g, "\\'");
+  const hojeStart = new Date(); hojeStart.setHours(0, 0, 0, 0);
+  const hojeMs = hojeStart.getTime();
 
-    // Verifica pecas solicitadas para badge no botao
-    const _maPecas = Object.values(_solicitacoesPecas || {}).filter(function(p){
-      return (p.selb||'').toUpperCase().trim() === (m.selb||'').toUpperCase().trim();
-    });
-    const btnImprimir = `<button onclick="qualGerarEtiquetaUnica('${selbEsc}')"
-      title="Gerar etiqueta (nome, SELB, série, SKU)"
-      style="background:rgba(167,139,250,0.12);border:1px solid rgba(167,139,250,0.4);border-radius:7px;color:var(--purple);font-family:var(--font);font-size:11px;font-weight:700;padding:5px 10px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:5px">
-      🏷️ Etiqueta
-    </button>${_maPecas.length ? ` <button onclick="imprimirEtiquetaAguardandoPecas('${selbEsc}')" title="Imprimir etiqueta com ${_maPecas.length} peça(s) solicitada(s)" style="background:rgba(232,121,249,.12);border:1px solid rgba(232,121,249,.4);border-radius:8px;color:#e879f9;font-family:var(--font);font-size:11px;font-weight:700;padding:5px 10px;cursor:pointer;white-space:nowrap">🔩 Peças (${_maPecas.length})</button>` : ''}`;
+  tbody.innerHTML = filtradas.map(m => {
+    const dt = m._ts ? new Date(m._ts) : null;
+    const diaStr  = dt ? dt.toLocaleDateString('pt-BR') : '—';
+    const horaStr = dt ? dt.toLocaleTimeString('pt-BR', { hour:'2-digit', minute:'2-digit' }) : '';
+    let ageHtml = '';
+    if(dt){
+      const dStart = new Date(dt); dStart.setHours(0, 0, 0, 0);
+      const diffDias = Math.round((hojeMs - dStart.getTime()) / 86400000);
+      if(diffDias <= 0)      ageHtml = '<span class="ma-age-tag is-today">hoje</span>';
+      else if(diffDias === 1) ageHtml = '<span class="ma-age-tag">ontem</span>';
+      else                   ageHtml = `<span class="ma-age-tag${diffDias >= 7 ? ' is-old' : ''}">${diffDias}d</span>`;
+    }
+
+    const selbEsc = (m.selb || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const autor = (m.registradoPor || '—').trim();
+    const inicial = autor && autor !== '—' ? autor.charAt(0).toUpperCase() : '?';
+    const obsClean = (m.observacao || '').trim();
+
+    const btnEtq = `<button class="ma-act-btn ma-act-etq" onclick="qualGerarEtiquetaUnica('${selbEsc}')" title="Gerar etiqueta (nome, SELB, série, SKU)">🏷️ Etiqueta</button>`;
+    const btnPecas = m._pecasCnt
+      ? `<button class="ma-act-btn ma-act-pecas" onclick="imprimirEtiquetaAguardandoPecas('${selbEsc}')" title="Imprimir etiqueta com ${m._pecasCnt} peça(s) solicitada(s)">🔩 Peças (${m._pecasCnt})</button>`
+      : '';
 
     const acoesHtml = isAdmin
-      ? `<div style="display:flex;gap:5px;flex-wrap:wrap">
-           ${btnImprimir}
-           <button onclick="admEditarMaquinaA('${m.id}')"
-             style="background:rgba(79,142,247,.1);border:1px solid rgba(79,142,247,.3);border-radius:8px;color:var(--accent);font-family:var(--font);font-size:11px;font-weight:600;padding:5px 10px;cursor:pointer;white-space:nowrap">
-             ✏️ Editar
-           </button>
-           <button onclick="admMoverParaPecas('${m.id}','${m.selb}')"
-             style="background:rgba(245,166,35,.1);border:1px solid rgba(245,166,35,.3);border-radius:8px;color:var(--warn);font-family:var(--font);font-size:11px;font-weight:600;padding:5px 10px;cursor:pointer;white-space:nowrap">
-             🛠️ → Aguardando Peças
-           </button>
-           <button onclick="admRemoverMaquinaA('${m.id}','${m.selb}')"
-             style="background:rgba(242,87,87,.1);border:1px solid rgba(242,87,87,.3);border-radius:8px;color:var(--danger);font-family:var(--font);font-size:11px;font-weight:600;padding:5px 10px;cursor:pointer;white-space:nowrap">
-             🗑️ Remover
-           </button>
+      ? `<div class="ma-actions">
+           ${btnEtq}${btnPecas}
+           <button class="ma-act-btn ma-act-edit" onclick="admEditarMaquinaA('${m.id}')" title="Editar registro">✏️ Editar</button>
+           <button class="ma-act-btn ma-act-move" onclick="admMoverParaPecas('${m.id}','${selbEsc}')" title="Mover para Aguardando Peças">🛠️ → Peças</button>
+           <button class="ma-act-btn ma-act-del" onclick="admRemoverMaquinaA('${m.id}','${selbEsc}')" title="Remover de Máquinas A">🗑️</button>
          </div>`
-      : `<div style="display:flex;gap:5px;flex-wrap:wrap">${btnImprimir}</div>`;
+      : `<div class="ma-actions">${btnEtq}${btnPecas}</div>`;
 
     return `<tr>
-      <td style="font-family:var(--mono);font-weight:700;color:var(--accent)">${m.selb}</td>
-      <td style="font-size:12px;color:var(--muted)">${m.equipamento || '—'}</td>
-      <td><span class="stag stag-${sc(m.setor)}">${m.setor || '—'}</span></td>
-      <td style="font-family:var(--mono);font-size:11px;color:var(--muted)">${dataStr}</td>
-      <td style="font-size:12px">${m.registradoPor || '—'}</td>
-      <td style="font-size:11px;color:var(--muted);max-width:200px;white-space:normal">${esc(m.observacao || '—')}</td>
-      <td>${acoesHtml}</td>
+      <td class="ma-selb-cell">
+        <div class="ma-selb-wrap">
+          <span class="ma-selb-code">${esc(m.selb || '—')}</span>
+          ${m.selb ? `<button type="button" class="ma-copy-btn" onclick="window._maCopiarSelb('${selbEsc}',this)" title="Copiar SELB">⧉</button>` : ''}
+        </div>
+      </td>
+      <td class="ma-equip-cell">${esc(m.equipamento || '—')}</td>
+      <td style="white-space:nowrap"><span class="stag stag-${sc(m.setor)}">${esc(m.setor || '—')}</span></td>
+      <td class="ma-date-cell">
+        <div class="ma-date-meta">
+          <span>${diaStr}</span>
+          <span class="ma-time-dim">${horaStr}</span>
+          ${ageHtml}
+        </div>
+      </td>
+      <td class="ma-author-cell">
+        <span class="ma-author-chip"><span class="ma-author-dot">${esc(inicial)}</span>${esc(autor)}</span>
+      </td>
+      <td class="ma-obs-cell" ${obsClean ? `title="${esc(obsClean)}"` : ''}>
+        ${obsClean ? `<div class="ma-obs-text">${esc(obsClean)}</div>` : '<span class="ma-obs-empty">—</span>'}
+      </td>
+      <td class="ma-actions-cell">${acoesHtml}</td>
     </tr>`;
   }).join('');
 }
@@ -21567,11 +21802,46 @@ function qualAutoFillSelb(){
 const QUAL_GOOGLE_DRIVE_WEBHOOK = 'https://script.google.com/macros/s/AKfycbygSggZ8ocDnEKvXswjdt6YUvFPZiVIFqA4S2eTxHKEGYol3AeJEpFPtDTl3ReNIAZQ/exec';
 window._qualFotosSelecionadas = []; // [{ nome, base64, mimeType, previewUrl }]
 
-const QUAL_FOTO_MAX_DIM = 1600;
-const QUAL_FOTO_QUALIDADE = 0.80;
+const QUAL_FOTO_MAX_DIM = 4096;
+const QUAL_FOTO_QUALIDADE = 0.96;
+const QUAL_FOTO_ORIGINAL_MAX_BYTES = 12 * 1024 * 1024; // até 12 MB envia o arquivo original sem recomprimir
+const QUAL_FOTO_MAX_B64_CHARS = 16 * 1024 * 1024;      // teto seguro para o Apps Script (~12 MB binário)
+const QUAL_FOTO_THUMB_DIM = 240;
 
 /**
- * Redimensiona proporcionalmente (se exceder maxDim) e codifica uma imagem ou frame de vídeo em JPEG.
+ * Gera uma miniatura leve (~15KB) apenas para a barra de preview no celular,
+ * evitando duplicar imagens de vários MB na memória do DOM.
+ */
+function _qualCriarThumbDeFonte(fonte, srcW, srcH) {
+  try {
+    if (!srcW || !srcH) return '';
+    let tw = srcW;
+    let th = srcH;
+    if (tw > QUAL_FOTO_THUMB_DIM || th > QUAL_FOTO_THUMB_DIM) {
+      if (tw > th) {
+        th = Math.max(1, Math.round((th * QUAL_FOTO_THUMB_DIM) / tw));
+        tw = QUAL_FOTO_THUMB_DIM;
+      } else {
+        tw = Math.max(1, Math.round((tw * QUAL_FOTO_THUMB_DIM) / th));
+        th = QUAL_FOTO_THUMB_DIM;
+      }
+    }
+    const tc = document.createElement('canvas');
+    tc.width = tw;
+    tc.height = th;
+    const tctx = tc.getContext('2d');
+    tctx.imageSmoothingEnabled = true;
+    tctx.imageSmoothingQuality = 'high';
+    tctx.drawImage(fonte, 0, 0, tw, th);
+    return tc.toDataURL('image/jpeg', 0.72);
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
+ * Codifica uma imagem ou frame de vídeo em JPEG de altíssima qualidade,
+ * preservando a resolução nativa (até maxDim = 4096px) sem perdas visíveis.
  */
 function _qualCodificarCanvasImagem(fonte, srcW, srcH, maxDim, qualidade) {
   maxDim = maxDim || QUAL_FOTO_MAX_DIM;
@@ -21594,33 +21864,116 @@ function _qualCodificarCanvasImagem(fonte, srcW, srcH, maxDim, qualidade) {
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(fonte, 0, 0, w, h);
-  const dataUrl = canvas.toDataURL('image/jpeg', qualidade);
+
+  let qAtual = qualidade;
+  let dataUrl = canvas.toDataURL('image/jpeg', qAtual);
+  let b64 = dataUrl.split(',')[1] || '';
+  // Guarda de segurança: se passar do limite prático do Apps Script, reduz levemente a qualidade
+  const passos = [0.92, 0.88, 0.84];
+  for (let i = 0; i < passos.length && b64.length > QUAL_FOTO_MAX_B64_CHARS; i++) {
+    if (passos[i] >= qAtual) continue;
+    qAtual = passos[i];
+    dataUrl = canvas.toDataURL('image/jpeg', qAtual);
+    b64 = dataUrl.split(',')[1] || '';
+  }
+
+  const thumbUrl = _qualCriarThumbDeFonte(canvas, w, h) || dataUrl;
   return {
-    base64: dataUrl.split(',')[1],
+    base64: b64,
     mimeType: 'image/jpeg',
-    previewUrl: dataUrl
+    previewUrl: thumbUrl,
+    width: w,
+    height: h
   };
 }
 
-// Comprime imagem usando Canvas equilibrando nitidez e upload rápido (~250-450KB por foto)
-function _qualComprimirImagem(file, maxDim, qualidade) {
+function _qualLerBlobComoDataUrl(blob) {
   return new Promise((resolve, reject) => {
-    if (!file || !file.type.startsWith('image/')) {
-      return reject(new Error('Arquivo não é uma imagem'));
-    }
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Erro ao ler arquivo'));
-    reader.onload = e => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Erro ao carregar imagem'));
-      img.onload = () => {
-        resolve(_qualCodificarCanvasImagem(img, img.width, img.height, maxDim, qualidade));
-      };
-      img.src = e.target.result;
-    };
-    reader.readAsDataURL(file);
+    reader.onload = e => resolve(e.target.result);
+    reader.readAsDataURL(blob);
   });
 }
+
+function _qualCarregarImagemDeBlob(blob, fallbackDataUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    let objUrl = null;
+    const limpar = () => { if (objUrl) { try { URL.revokeObjectURL(objUrl); } catch (e) {} objUrl = null; } };
+    img.onload = () => { limpar(); resolve(img); };
+    img.onerror = () => {
+      if (objUrl && fallbackDataUrl) {
+        limpar();
+        img.onerror = () => reject(new Error('Erro ao carregar imagem'));
+        img.src = fallbackDataUrl;
+      } else {
+        limpar();
+        reject(new Error('Erro ao carregar imagem'));
+      }
+    };
+    if (typeof URL !== 'undefined' && URL.createObjectURL) {
+      objUrl = URL.createObjectURL(blob);
+      img.src = objUrl;
+    } else if (fallbackDataUrl) {
+      img.src = fallbackDataUrl;
+    } else {
+      reject(new Error('Fonte de imagem indisponível'));
+    }
+  });
+}
+
+// Prepara foto na qualidade máxima suportada pelo celular:
+// - Se já for JPEG/PNG/WebP até 12 MB, preserva 100% o arquivo original sem recomprimir nem redimensionar.
+// - Se exceder 12 MB (ex.: 50MP/RAW) ou outro formato, codifica em até 4096px com JPEG 0.96.
+async function _qualComprimirImagem(file, maxDim, qualidade) {
+  if (!file || (file.type && !file.type.startsWith('image/'))) {
+    throw new Error('Arquivo não é uma imagem');
+  }
+
+  const rawType = (file.type || 'image/jpeg').toLowerCase();
+  const mimeNorm = rawType === 'image/jpg' ? 'image/jpeg' : rawType;
+  const formatoOriginalSuportado = (mimeNorm === 'image/jpeg' || mimeNorm === 'image/png' || mimeNorm === 'image/webp');
+  const manterOriginal = !maxDim && !qualidade && formatoOriginalSuportado && file.size > 0 && file.size <= QUAL_FOTO_ORIGINAL_MAX_BYTES;
+
+  if (manterOriginal) {
+    const dataUrl = await _qualLerBlobComoDataUrl(file);
+    const b64 = dataUrl.split(',')[1] || '';
+    if (b64 && b64.length <= QUAL_FOTO_MAX_B64_CHARS) {
+      let thumbUrl = '';
+      try {
+        const img = await _qualCarregarImagemDeBlob(file, dataUrl);
+        thumbUrl = _qualCriarThumbDeFonte(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+      } catch (e) {}
+      return {
+        base64: b64,
+        mimeType: mimeNorm,
+        previewUrl: thumbUrl || dataUrl
+      };
+    }
+  }
+
+  // Fallback para fotos > 12 MB ou formatos especiais (ex.: HEIC decodificável pelo navegador)
+  let img;
+  try {
+    img = await _qualCarregarImagemDeBlob(file);
+  } catch (e) {
+    const dataUrl = await _qualLerBlobComoDataUrl(file);
+    img = await _qualCarregarImagemDeBlob(file, dataUrl);
+  }
+  return _qualCodificarCanvasImagem(img, img.naturalWidth || img.width, img.naturalHeight || img.height, maxDim, qualidade);
+}
+
+// Abre o lightbox com a foto pendente em resolução original (sem embutir MB no HTML)
+window.qualVisualizarFotoPendente = function(origem, idx) {
+  const lista = origem === 'anexo' ? (window._qualNovasFotosAnexo || []) : (window._qualFotosSelecionadas || []);
+  const item = lista[idx];
+  if (!item) return;
+  const fullSrc = item.base64
+    ? ('data:' + (item.mimeType || 'image/jpeg') + ';base64,' + item.base64)
+    : (item.previewUrl || '');
+  window.qualVisualizarFotoAmpliada(fullSrc, 'Foto #' + (idx + 1) + ' (Anexo pendente)');
+};
 
 // Handler de seleção de fotos (câmera ou galeria)
 window.qualOnFotosSelecionadas = async function(event) {
@@ -21632,7 +21985,7 @@ window.qualOnFotosSelecionadas = async function(event) {
     statusEl.style.color = "#38bdf8";
     statusEl.style.background = "rgba(56,189,248,0.12)";
     statusEl.style.borderColor = "rgba(56,189,248,0.35)";
-    statusEl.innerHTML = "⏳ Processando e comprimindo " + files.length + " foto(s)...";
+    statusEl.innerHTML = "⏳ Preparando " + files.length + " foto(s) em alta qualidade...";
   }
 
   for (let i = 0; i < files.length; i++) {
@@ -21646,7 +21999,7 @@ window.qualOnFotosSelecionadas = async function(event) {
         previewUrl: comp.previewUrl
       });
     } catch(err) {
-      console.warn("[Qualidade] Erro ao comprimir imagem:", err);
+      console.warn("[Qualidade] Erro ao preparar imagem:", err);
     }
   }
 
@@ -21679,7 +22032,7 @@ window.qualRenderizarPreviewFotos = function() {
       statusEl.style.color = "#34d399";
       statusEl.style.background = "rgba(16,185,129,0.12)";
       statusEl.style.borderColor = "rgba(16,185,129,0.35)";
-      statusEl.innerHTML = "✓ <b>" + total + " foto(s) anexada(s) com sucesso.</b> Pronta(s) para o Google Drive ao salvar o registro.";
+      statusEl.innerHTML = "✓ <b>" + total + " foto(s) anexada(s) em alta qualidade.</b> Pronta(s) para o Google Drive ao salvar o registro.";
     }
   }
 
@@ -21691,7 +22044,7 @@ window.qualRenderizarPreviewFotos = function() {
   }
 
   previewBox.innerHTML = window._qualFotosSelecionadas.map((item, idx) => `
-    <div style="position:relative;width:68px;height:68px;border-radius:8px;overflow:hidden;border:1px solid rgba(255,255,255,0.25);background:#000;box-shadow:0 4px 10px rgba(0,0,0,0.4);cursor:pointer;transition:transform .15s" onclick="qualVisualizarFotoAmpliada(\'${item.previewUrl}\', \'Foto #${idx + 1} (Anexo pendente)\')" title="Clique para ampliar esta foto">
+    <div style="position:relative;width:68px;height:68px;border-radius:8px;overflow:hidden;border:1px solid rgba(255,255,255,0.25);background:#000;box-shadow:0 4px 10px rgba(0,0,0,0.4);cursor:pointer;transition:transform .15s" onclick="qualVisualizarFotoPendente('registro', ${idx})" title="Clique para ampliar esta foto">
       <img src="${item.previewUrl}" style="width:100%;height:100%;object-fit:cover" alt="Foto ${idx + 1}">
       <button type="button" onclick="event.stopPropagation();qualRemoverFoto(${idx})" title="Remover foto" style="position:absolute;top:2px;right:2px;background:rgba(239,68,68,0.9);color:#fff;border:none;border-radius:50%;width:18px;height:18px;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;line-height:1">✕</button>
       <span style="position:absolute;bottom:2px;left:3px;font-size:9px;font-weight:700;color:#fff;background:rgba(0,0,0,0.65);padding:1px 4px;border-radius:3px">🔍 #${idx + 1}</span>
@@ -21897,7 +22250,7 @@ async function _qualEnviarLoteDrive(selb, dataStr, arquivosLote) {
     if (ESPERAS[t]) await _qualEsperar(ESPERAS[t]);
     await _qualAguardarOnline(120000);
     const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 120000) : null;
+    const timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 180000) : null;
     try {
       const resp = await fetch(QUAL_GOOGLE_DRIVE_WEBHOOK, {
         method: 'POST',
@@ -22052,11 +22405,25 @@ async function _qualProcessarOutboxRegImpl(regId) {
       _qualAtualizarUiUpload(regId);
     }
 
-    // 2) Itens ainda por enviar, em lotes pequenos
+    // 2) Itens ainda por enviar, em lotes adaptativos pelo tamanho (fotos em alta resolução sobem 1 por vez para garantir estabilidade no Apps Script)
     const faltam = jobs.filter(function(j) { return !j.enviado; });
-    const TAMANHO_LOTE = 2;
+    const MAX_LOTE_FOTOS = 2;
+    const MAX_LOTE_B64 = 5 * 1024 * 1024; // ~3,7 MB binário por requisição
     const lotes = [];
-    for (let i = 0; i < faltam.length; i += TAMANHO_LOTE) lotes.push(faltam.slice(i, i + TAMANHO_LOTE));
+    let loteAtual = [];
+    let b64Atual = 0;
+    for (let i = 0; i < faltam.length; i++) {
+      const j = faltam[i];
+      const sz = (j.base64 && j.base64.length) || 0;
+      if (loteAtual.length > 0 && (loteAtual.length >= MAX_LOTE_FOTOS || (b64Atual + sz) > MAX_LOTE_B64)) {
+        lotes.push(loteAtual);
+        loteAtual = [];
+        b64Atual = 0;
+      }
+      loteAtual.push(j);
+      b64Atual += sz;
+    }
+    if (loteAtual.length) lotes.push(loteAtual);
 
     let abortar = false;
     async function enviarLote(lote, aindaTemDepois) {
@@ -22190,7 +22557,7 @@ window._qualBadgeEnvioParado = function(r) {
   const pend = (window._qualUploadsPendentes && window._qualUploadsPendentes[id]) || 0;
   const ref = r.fotos_enviando_ts || r.ts || 0;
   const velho = ref && (Date.now() - ref > 10 * 60 * 1000);
-  const base = 'margin-left:6px;border-radius:6px;font-size:11px;font-weight:700;padding:2px 8px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;';
+  const base = 'border-radius:6px;font-size:10px;font-weight:700;padding:2px 6px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap;flex-shrink:0;';
   if (pend) {
     return '<button type="button" onclick="qualReenviarPendentes(\'' + id + '\')" title="As fotos estão salvas neste aparelho. Clique para tentar enviar de novo." style="' + base + 'background:rgba(239,68,68,0.18);border:1px solid rgba(239,68,68,0.55);color:#fca5a5">⚠️ ' + pend + ' foto(s) pendente(s) · Reenviar</button>';
   }
@@ -22259,12 +22626,15 @@ window._qualIniciarUploadEmSegundoPlano = async function(regId, selb, dataStr, f
 // Aqui a câmera fica aberta: cada toque no botão redondo já adiciona a foto.
 // target: 'anexo' (modal Anexar Fotos) | 'registro' (formulário de liberação)
 // ════════════════════════════════════════════════════════════════
-window._qualCamCont = { stream: null, target: null, fotos: 0 };
+window._qualCamCont = { stream: null, target: null, fotos: 0, imageCapture: null, photoCaps: null, capturando: false };
 
 window.qualAbrirCameraContinua = async function(target) {
   const st = window._qualCamCont;
   st.target = target === 'registro' ? 'registro' : 'anexo';
   st.fotos = 0;
+  st.imageCapture = null;
+  st.photoCaps = null;
+  st.capturando = false;
 
   const fallbackNativo = function() {
     const id = st.target === 'registro' ? 'qual-reg-fotos-camera' : 'qual-anexo-input-camera';
@@ -22274,14 +22644,50 @@ window.qualAbrirCameraContinua = async function(target) {
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return fallbackNativo();
 
-  try {
-    st.stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-      audio: false
-    });
-  } catch (e) {
-    console.warn('[Qualidade] Câmera contínua indisponível, usando câmera padrão:', e);
+  // Pede a maior resolução suportada pelo sensor do celular (4K / 12MP+), com fallback automático
+  const tentativas = [
+    { facingMode: { ideal: 'environment' }, width: { ideal: 4096 }, height: { ideal: 3072 } },
+    { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    { facingMode: { ideal: 'environment' } }
+  ];
+  st.stream = null;
+  let ultimoErroCam = null;
+  for (let i = 0; i < tentativas.length; i++) {
+    try {
+      st.stream = await navigator.mediaDevices.getUserMedia({ video: tentativas[i], audio: false });
+      break;
+    } catch (e) {
+      ultimoErroCam = e;
+    }
+  }
+  if (!st.stream) {
+    console.warn('[Qualidade] Câmera contínua indisponível, usando câmera padrão:', ultimoErroCam);
     return fallbackNativo();
+  }
+
+  // Configura foco/exposição contínuos e captura nativa de foto (resolução máxima real do sensor)
+  try {
+    const track = st.stream.getVideoTracks()[0];
+    if (track) {
+      if (typeof track.getCapabilities === 'function' && typeof track.applyConstraints === 'function') {
+        const caps = track.getCapabilities();
+        const adv = [];
+        if (caps.focusMode && caps.focusMode.indexOf('continuous') !== -1) adv.push({ focusMode: 'continuous' });
+        if (caps.exposureMode && caps.exposureMode.indexOf('continuous') !== -1) adv.push({ exposureMode: 'continuous' });
+        if (caps.whiteBalanceMode && caps.whiteBalanceMode.indexOf('continuous') !== -1) adv.push({ whiteBalanceMode: 'continuous' });
+        if (adv.length) track.applyConstraints({ advanced: adv }).catch(function() {});
+      }
+      if (typeof window.ImageCapture === 'function') {
+        st.imageCapture = new window.ImageCapture(track);
+        if (typeof st.imageCapture.getPhotoCapabilities === 'function') {
+          st.imageCapture.getPhotoCapabilities()
+            .then(function(pc) { st.photoCaps = pc || null; })
+            .catch(function() { st.photoCaps = null; });
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('[Qualidade] Recursos avançados de câmera não suportados:', e);
   }
 
   let ov = document.getElementById('qual-cam-cont');
@@ -22314,31 +22720,71 @@ window.qualAbrirCameraContinua = async function(target) {
   try { await video.play(); } catch (e) {}
 };
 
-window.qualCameraContinuaCapturar = function() {
+window.qualCameraContinuaCapturar = async function() {
   const st = window._qualCamCont;
   const video = document.getElementById('qual-cam-cont-video');
-  if (!st.stream || !video || !video.videoWidth) return;
+  if (!st.stream || !video || !video.videoWidth || st.capturando) return;
 
-  const comp = _qualCodificarCanvasImagem(video, video.videoWidth, video.videoHeight);
-  const item = {
-    nome: 'foto_' + Date.now() + '_' + (st.fotos + 1),
-    base64: comp.base64,
-    mimeType: comp.mimeType,
-    previewUrl: comp.previewUrl
-  };
-  if (st.target === 'registro') {
-    window._qualFotosSelecionadas.push(item);
-  } else {
-    window._qualNovasFotosAnexo = window._qualNovasFotosAnexo || [];
-    window._qualNovasFotosAnexo.push(item);
-  }
-  st.fotos++;
+  st.capturando = true;
+  const shutter = document.getElementById('qual-cam-cont-shutter');
+  if (shutter) shutter.style.opacity = '0.6';
 
-  // feedback visual + vibração curta
+  // feedback visual + vibração curta imediata
   const fl = document.getElementById('qual-cam-cont-flash');
   if (fl) { fl.style.opacity = '0.85'; setTimeout(function() { fl.style.opacity = '0'; }, 90); }
   try { if (navigator.vibrate) navigator.vibrate(30); } catch (e) {}
-  _qualCameraContinuaAtualizar();
+
+  try {
+    let comp = null;
+
+    // Prioridade 1: captura nativa de fotografia em resolução máxima do sensor (ImageCapture.takePhoto)
+    if (st.imageCapture && typeof st.imageCapture.takePhoto === 'function') {
+      try {
+        const photoSettings = {};
+        if (st.photoCaps) {
+          if (st.photoCaps.imageWidth && st.photoCaps.imageWidth.max) {
+            photoSettings.imageWidth = st.photoCaps.imageWidth.max;
+          }
+          if (st.photoCaps.imageHeight && st.photoCaps.imageHeight.max) {
+            photoSettings.imageHeight = st.photoCaps.imageHeight.max;
+          }
+        }
+        const blob = Object.keys(photoSettings).length
+          ? await st.imageCapture.takePhoto(photoSettings)
+          : await st.imageCapture.takePhoto();
+        if (blob && blob.size > 0) {
+          comp = await _qualComprimirImagem(blob);
+        }
+      } catch (ePhoto) {
+        console.warn('[Qualidade] takePhoto falhou, usando frame em alta resolução:', ePhoto);
+      }
+    }
+
+    // Prioridade 2 (iOS Safari / fallback): frame do vídeo na resolução máxima suportada (até 4096px @ JPEG 0.96)
+    if (!comp) {
+      comp = _qualCodificarCanvasImagem(video, video.videoWidth, video.videoHeight, QUAL_FOTO_MAX_DIM, QUAL_FOTO_QUALIDADE);
+    }
+
+    const item = {
+      nome: 'foto_' + Date.now() + '_' + (st.fotos + 1),
+      base64: comp.base64,
+      mimeType: comp.mimeType,
+      previewUrl: comp.previewUrl
+    };
+    if (st.target === 'registro') {
+      window._qualFotosSelecionadas.push(item);
+    } else {
+      window._qualNovasFotosAnexo = window._qualNovasFotosAnexo || [];
+      window._qualNovasFotosAnexo.push(item);
+    }
+    st.fotos++;
+    _qualCameraContinuaAtualizar();
+  } catch (err) {
+    console.warn('[Qualidade] Erro ao capturar foto:', err);
+  } finally {
+    st.capturando = false;
+    if (shutter) shutter.style.opacity = '1';
+  }
 };
 
 window.qualCameraContinuaDesfazer = function() {
@@ -22368,6 +22814,9 @@ window.qualFecharCameraContinua = function(enviar) {
   const st = window._qualCamCont;
   try { if (st.stream) st.stream.getTracks().forEach(function(t) { t.stop(); }); } catch (e) {}
   st.stream = null;
+  st.imageCapture = null;
+  st.photoCaps = null;
+  st.capturando = false;
   const ov = document.getElementById('qual-cam-cont');
   if (ov) ov.remove();
   const fotos = st.fotos;
@@ -22590,7 +23039,7 @@ window.qualOnFotosAnexoSelecionadas = async function(event) {
   if (statusEl) {
     statusEl.style.display = 'block';
     statusEl.style.color = '#38bdf8';
-    statusEl.textContent = '⏳ Comprimindo ' + files.length + ' foto(s)...';
+    statusEl.textContent = '⏳ Preparando ' + files.length + ' foto(s) em alta qualidade...';
   }
 
   for (let i = 0; i < files.length; i++) {
@@ -22636,9 +23085,9 @@ window.qualRenderizarPreviewAnexo = function() {
   if (!previewBox) return;
 
   previewBox.innerHTML = window._qualNovasFotosAnexo.map((item, idx) => `
-    <div style="position:relative;width:68px;height:68px;border-radius:8px;overflow:hidden;border:1px solid rgba(255,255,255,0.25);background:#000;box-shadow:0 4px 10px rgba(0,0,0,0.4)">
+    <div style="position:relative;width:68px;height:68px;border-radius:8px;overflow:hidden;border:1px solid rgba(255,255,255,0.25);background:#000;box-shadow:0 4px 10px rgba(0,0,0,0.4);cursor:pointer" onclick="qualVisualizarFotoPendente('anexo', ${idx})" title="Clique para ampliar esta foto">
       <img src="${item.previewUrl}" style="width:100%;height:100%;object-fit:cover" alt="Nova Foto ${idx + 1}">
-      <button type="button" onclick="qualRemoverFotoAnexo(${idx})" title="Remover esta foto" style="position:absolute;top:2px;right:2px;background:rgba(239,68,68,0.9);color:#fff;border:none;border-radius:50%;width:18px;height:18px;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;line-height:1">✕</button>
+      <button type="button" onclick="event.stopPropagation();qualRemoverFotoAnexo(${idx})" title="Remover esta foto" style="position:absolute;top:2px;right:2px;background:rgba(239,68,68,0.9);color:#fff;border:none;border-radius:50%;width:18px;height:18px;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;line-height:1">✕</button>
       <span style="position:absolute;bottom:2px;left:3px;font-size:9px;font-weight:700;color:#fff;background:rgba(0,0,0,0.65);padding:1px 4px;border-radius:3px">+${idx + 1}</span>
     </div>
   `).join('');
@@ -22729,14 +23178,15 @@ window.qualAbrirModalFotos = async function(regIdOrSelb) {
         const m = f.url.match(/\/d\/([a-zA-Z0-9_-]+)/) || f.url.match(/id=([a-zA-Z0-9_-]+)/);
         if (m) fileId = m[1];
       }
-      const directImgUrl = fileId ? ('https://lh3.googleusercontent.com/d/' + fileId) : (f.viewUrl || f.url || '');
-      const urlAmpliada = directImgUrl.replace(/'/g, "\\'");
+      const directThumbUrl = fileId ? ('https://lh3.googleusercontent.com/d/' + fileId + '=w800') : (f.viewUrl || f.url || '');
+      const directFullUrl  = fileId ? ('https://lh3.googleusercontent.com/d/' + fileId + '=s0') : (f.viewUrl || f.url || '');
+      const urlAmpliada = directFullUrl.replace(/'/g, "\\'");
       const urlDrive = (f.url || '').replace(/'/g, "\\'");
       const titFoto = ((reg.selb || 'SELB') + ' — Foto ' + (i + 1)).replace(/'/g, "\\'");
 
       return '<div style="background:var(--bg3);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 4px 15px rgba(0,0,0,0.3)">'
-        + '<div style="position:relative;width:100%;height:180px;background:#000;overflow:hidden;cursor:pointer" onclick="qualVisualizarFotoAmpliada(\'' + urlAmpliada + '\', \'' + titFoto + '\', \'' + urlDrive + '\')" title="Clique para ampliar esta foto na tela">'
-        + '<img src="' + directImgUrl + '" style="width:100%;height:100%;object-fit:cover" alt="Foto ' + (i + 1) + '" onerror="if(this.src!=\'' + (f.url||'') + '\')this.src=\'https://drive.google.com/thumbnail?id=' + fileId + '&sz=w800\';">'
+        + '<div style="position:relative;width:100%;height:180px;background:#000;overflow:hidden;cursor:pointer" onclick="qualVisualizarFotoAmpliada(\'' + urlAmpliada + '\', \'' + titFoto + '\', \'' + urlDrive + '\')" title="Clique para ampliar esta foto em resolução original">'
+        + '<img src="' + directThumbUrl + '" style="width:100%;height:100%;object-fit:cover" alt="Foto ' + (i + 1) + '" onerror="if(this.src!=\'' + (f.url||'') + '\')this.src=\'https://drive.google.com/thumbnail?id=' + fileId + '&sz=w2400\';">'
         + '<span style="position:absolute;bottom:6px;right:6px;background:rgba(0,0,0,0.75);color:#fff;font-size:10.5px;padding:3px 7px;border-radius:5px;font-weight:600;display:inline-flex;align-items:center;gap:4px">🔍 Ampliar</span>'
         + '</div>'
         + '<div style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px">'
@@ -23971,37 +24421,37 @@ function renderQualRegistros(){
     const isFolhaSel = window._qualFolhaSelIds.has(r._id);
     return `
     <tr data-selb="${r.selb || ''}" data-reg-id="${r._id}" style="${chamado ? 'border-left:3px solid #f5a623;background:linear-gradient(90deg,rgba(245,166,35,0.18) 0%,rgba(245,166,35,0.04) 100%);box-shadow:inset 0 0 0 1px rgba(245,166,35,0.25)' : (r.etiqueta_impressa ? 'border-left:3px solid #4ade80;background:linear-gradient(90deg,rgba(74,222,128,0.22) 0%,rgba(74,222,128,0.08) 100%);box-shadow:inset 0 0 0 1px rgba(74,222,128,0.25)' : 'border-left:3px solid rgba(74,222,128,0.55);background:linear-gradient(90deg,rgba(74,222,128,0.04) 0%,transparent 60%)')}">
-      <td style="width:32px;text-align:center;vertical-align:middle;padding:6px 2px">
+      <td style="width:32px;text-align:center;vertical-align:middle;padding:6px 4px">
         <input type="checkbox" class="qual-folha-chk" data-reg-id="${r._id}" ${isFolhaSel ? 'checked' : ''} onchange="qualToggleFolhaSel('${r._id}', this.checked)" title="Selecionar SELB ${r.selb || ''} para imprimir Folha em lote" style="width:14px;height:14px;cursor:pointer;accent-color:#38a169">
       </td>
-      <td style="width:85px;white-space:nowrap;font-family:var(--mono);font-size:11px;line-height:1.2;padding:6px 6px">${r.data || '—'}<br><span style="color:var(--muted);font-size:10px">${r.hora || ''}</span></td>
-      <td style="width:125px;white-space:nowrap;font-family:var(--mono);font-weight:700;color:var(--accent);padding:6px 4px">${r.selb || '—'}${r.selb ? `${(() => { const fa = r.fotos || (r.raw && r.raw.fotos) || []; const up = window._qualUploadsAtivos && window._qualUploadsAtivos[r._id]; let h = ""; if (fa.length) { h += `<button type="button" class="qual-selb-badge-foto" onclick="qualAbrirModalFotos(\'${r._id}\')" title="Visualizar ${fa.length} foto(s) anexada(s)" style="margin-left:4px;background:rgba(59,130,246,0.18);border:1px solid rgba(59,130,246,0.5);border-radius:5px;color:#60a5fa;font-size:10px;font-weight:700;padding:2px 5px;cursor:pointer;display:inline-flex;align-items:center;gap:3px">📷 ${fa.length}</button>`; } if (up) { h += `<span id="qual-upload-badge-${r._id}" title="Enviando fotos para o Google Drive em segundo plano" style="margin-left:4px;background:rgba(245,158,11,0.18);border:1px solid rgba(245,158,11,0.5);border-radius:5px;color:#fbbf24;font-size:10px;font-weight:700;padding:2px 6px;display:inline-flex;align-items:center;gap:3px">⏳ ${up.enviadas}/${up.total}</span>`; } else if (r.fotos_enviando || (window._qualUploadsPendentes && window._qualUploadsPendentes[r._id])) { h += window._qualBadgeEnvioParado(r); } return h; })()}<button onclick="(function(btn,val){navigator.clipboard.writeText(val).then(function(){var o=btn.textContent;btn.textContent='✓';btn.style.color='var(--accent2)';setTimeout(function(){btn.textContent=o;btn.style.color='';},1500)}).catch(function(){});})(this,'${r.selb}')" title="Copiar SELB" style="margin-left:4px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:var(--muted);font-size:10px;font-weight:600;padding:1px 4px;cursor:pointer;transition:all .15s">⧉</button><button type="button" onclick="qualAbrirModalAnexarFotos('${r._id}')" title="Anexar ou adicionar fotos a este registro" style="margin-left:4px;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.45);border-radius:5px;color:#34d399;font-size:10px;font-weight:700;padding:2px 6px;cursor:pointer;transition:all .15s;display:inline-flex;align-items:center;gap:3px">📷 Fotos</button>` : ''}</td>
-      <td style="width:395px;white-space:nowrap;padding:6px 4px">
-        <div style="display:flex;gap:4px;align-items:center;flex-wrap:nowrap">
+      <td style="white-space:nowrap;font-family:var(--mono);font-size:11px;line-height:1.2;padding:6px 8px">${r.data || '—'}<br><span style="color:var(--muted);font-size:10px">${r.hora || ''}</span></td>
+      <td style="white-space:nowrap;font-family:var(--mono);font-weight:700;color:var(--accent);padding:6px 8px"><div style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap"><span>${r.selb || '—'}</span>${r.selb ? `${(() => { const fa = r.fotos || (r.raw && r.raw.fotos) || []; const up = window._qualUploadsAtivos && window._qualUploadsAtivos[r._id]; let h = ""; if (fa.length) { h += `<button type="button" class="qual-selb-badge-foto" onclick="qualAbrirModalFotos(\'${r._id}\')" title="Visualizar ${fa.length} foto(s) anexada(s)" style="background:rgba(59,130,246,0.18);border:1px solid rgba(59,130,246,0.5);border-radius:5px;color:#60a5fa;font-size:10px;font-weight:700;padding:2px 5px;cursor:pointer;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;flex-shrink:0">📷 ${fa.length}</button>`; } if (up) { h += `<span id="qual-upload-badge-${r._id}" title="Enviando fotos para o Google Drive em segundo plano" style="background:rgba(245,158,11,0.18);border:1px solid rgba(245,158,11,0.5);border-radius:5px;color:#fbbf24;font-size:10px;font-weight:700;padding:2px 6px;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;flex-shrink:0">⏳ ${up.enviadas}/${up.total}</span>`; } else if (r.fotos_enviando || (window._qualUploadsPendentes && window._qualUploadsPendentes[r._id])) { h += window._qualBadgeEnvioParado(r); } return h; })()}<button onclick="(function(btn,val){navigator.clipboard.writeText(val).then(function(){var o=btn.textContent;btn.textContent='✓';btn.style.color='var(--accent2)';setTimeout(function(){btn.textContent=o;btn.style.color='';},1500)}).catch(function(){});})(this,'${r.selb}')" title="Copiar SELB" style="background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:var(--muted);font-size:10px;font-weight:600;padding:1px 4px;cursor:pointer;transition:all .15s;flex-shrink:0">⧉</button><button type="button" onclick="qualAbrirModalAnexarFotos('${r._id}')" title="Anexar ou adicionar fotos a este registro" style="background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.45);border-radius:5px;color:#34d399;font-size:10px;font-weight:700;padding:2px 6px;cursor:pointer;transition:all .15s;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;flex-shrink:0">📷 Fotos</button>` : ''}</div></td>
+      <td style="white-space:nowrap;padding:6px 8px">
+        <div style="display:inline-flex;gap:4px;align-items:center;flex-wrap:nowrap">
           ${canPrintLabel ? `<button onclick="qualGerarEtiquetaUnica('${(r.selb||'').replace(/'/g,"\\'")}','${r._id}')"
             title="Gerar etiqueta deste SELB"
-            style="background:${r.etiqueta_impressa ? 'rgba(74,222,128,0.18)' : 'rgba(167,139,250,0.12)'};border:1px solid ${r.etiqueta_impressa ? 'rgba(74,222,128,0.5)' : 'rgba(167,139,250,0.4)'};border-radius:6px;color:${r.etiqueta_impressa ? '#4ade80' : 'var(--purple)'};font-size:11px;font-weight:700;padding:3px 7px;cursor:pointer">${r.etiqueta_impressa ? '✓ Impressa' : '🏷️ Etiqueta'}</button>` : (r.etiqueta_impressa ? `<span style="background:rgba(74,222,128,0.18);border:1px solid rgba(74,222,128,0.5);border-radius:6px;color:#4ade80;font-size:11px;font-weight:700;padding:3px 7px">✓ Impressa</span>` : '')}
+            style="background:${r.etiqueta_impressa ? 'rgba(74,222,128,0.18)' : 'rgba(167,139,250,0.12)'};border:1px solid ${r.etiqueta_impressa ? 'rgba(74,222,128,0.5)' : 'rgba(167,139,250,0.4)'};border-radius:6px;color:${r.etiqueta_impressa ? '#4ade80' : 'var(--purple)'};font-size:11px;font-weight:700;padding:3px 7px;cursor:pointer;white-space:nowrap;flex-shrink:0">${r.etiqueta_impressa ? '✓ Impressa' : '🏷️ Etiqueta'}</button>` : (r.etiqueta_impressa ? `<span style="background:rgba(74,222,128,0.18);border:1px solid rgba(74,222,128,0.5);border-radius:6px;color:#4ade80;font-size:11px;font-weight:700;padding:3px 7px;white-space:nowrap;flex-shrink:0">✓ Impressa</span>` : '')}
           ${canPrintLabel ? `<button onclick="abrirFolhaLiberacao('${r._id}')"
             title="${isLastFolha ? 'Última folha impressa' + (folhaHora ? ' às ' + folhaHora : '') + ' — clique para reimprimir' : (folhaImp ? 'Folha já impressa' + (folhaHora ? ' às ' + folhaHora : '') + ' — clique para reimprimir' : 'Imprimir folha de liberação (revisão laboratório)')}"
-            style="background:${isLastFolha ? 'rgba(34,211,238,0.22)' : (folhaImp ? 'rgba(74,222,128,0.18)' : 'rgba(56,161,105,0.12)')};border:${isLastFolha ? '1.5px solid #22d3ee' : (folhaImp ? '1px solid rgba(74,222,128,0.5)' : '1px solid rgba(56,161,105,0.4)')};border-radius:6px;color:${isLastFolha ? '#22d3ee' : (folhaImp ? '#4ade80' : '#38a169')};font-size:11px;font-weight:${isLastFolha ? '800' : '700'};padding:3px 7px;cursor:pointer;${isLastFolha ? 'box-shadow:0 0 10px rgba(34,211,238,0.35);' : ''}">${isLastFolha ? '📄✓ ÚLTIMA' : (folhaImp ? '✓ Folha' : '📄 Folha')}</button>` : (folhaImp ? `<span style="background:rgba(74,222,128,0.18);border:1px solid rgba(74,222,128,0.5);border-radius:6px;color:#4ade80;font-size:11px;font-weight:700;padding:3px 7px">✓ Folha</span>` : '')}
+            style="background:${isLastFolha ? 'rgba(34,211,238,0.22)' : (folhaImp ? 'rgba(74,222,128,0.18)' : 'rgba(56,161,105,0.12)')};border:${isLastFolha ? '1.5px solid #22d3ee' : (folhaImp ? '1px solid rgba(74,222,128,0.5)' : '1px solid rgba(56,161,105,0.4)')};border-radius:6px;color:${isLastFolha ? '#22d3ee' : (folhaImp ? '#4ade80' : '#38a169')};font-size:11px;font-weight:${isLastFolha ? '800' : '700'};padding:3px 7px;cursor:pointer;white-space:nowrap;flex-shrink:0;${isLastFolha ? 'box-shadow:0 0 10px rgba(34,211,238,0.35);' : ''}">${isLastFolha ? '📄✓ ÚLTIMA' : (folhaImp ? '✓ Folha' : '📄 Folha')}</button>` : (folhaImp ? `<span style="background:rgba(74,222,128,0.18);border:1px solid rgba(74,222,128,0.5);border-radius:6px;color:#4ade80;font-size:11px;font-weight:700;padding:3px 7px;white-space:nowrap;flex-shrink:0">✓ Folha</span>` : '')}
           ${canPrintLabel ? `<button onclick="equipImprimirSelb('${(r.selb||'').replace(/'/g,"\\'")}','${r._id}')"
             title="${isLastSelb ? 'Último SELB impresso' + (selbHora ? ' às ' + selbHora : '') + ' — clique para reimprimir' : (selbImp ? 'Etiqueta SELB já impressa' + (selbHora ? ' às ' + selbHora : '') + ' — clique para reimprimir' : 'Imprimir etiqueta SELB direto (padrão selbetti)')}"
-            style="background:${isLastSelb ? 'rgba(34,211,238,0.22)' : (selbImp ? 'rgba(74,222,128,0.18)' : 'rgba(28,107,69,0.15)')};border:${isLastSelb ? '1.5px solid #22d3ee' : (selbImp ? '1px solid rgba(74,222,128,0.5)' : '1px solid rgba(28,107,69,0.45)')};border-radius:6px;color:${isLastSelb ? '#22d3ee' : (selbImp ? '#4ade80' : '#2f9e63')};font-size:11px;font-weight:${isLastSelb ? '800' : '700'};padding:3px 7px;cursor:pointer;transition:all .15s;display:inline-flex;align-items:center;gap:4px;${isLastSelb ? 'box-shadow:0 0 10px rgba(34,211,238,0.35);' : ''}">
+            style="background:${isLastSelb ? 'rgba(34,211,238,0.22)' : (selbImp ? 'rgba(74,222,128,0.18)' : 'rgba(28,107,69,0.15)')};border:${isLastSelb ? '1.5px solid #22d3ee' : (selbImp ? '1px solid rgba(74,222,128,0.5)' : '1px solid rgba(28,107,69,0.45)')};border-radius:6px;color:${isLastSelb ? '#22d3ee' : (selbImp ? '#4ade80' : '#2f9e63')};font-size:11px;font-weight:${isLastSelb ? '800' : '700'};padding:3px 7px;cursor:pointer;transition:all .15s;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex-shrink:0;${isLastSelb ? 'box-shadow:0 0 10px rgba(34,211,238,0.35);' : ''}">
             ${isLastSelb ? '🖨️✓ ÚLTIMO' : (selbImp ? '✓ Selb' : '🖨️ Selb')}
-          </button>` : (selbImp ? `<span style="background:rgba(74,222,128,0.18);border:1px solid rgba(74,222,128,0.5);border-radius:6px;color:#4ade80;font-size:11px;font-weight:700;padding:3px 7px">✓ Selb</span>` : '')}
+          </button>` : (selbImp ? `<span style="background:rgba(74,222,128,0.18);border:1px solid rgba(74,222,128,0.5);border-radius:6px;color:#4ade80;font-size:11px;font-weight:700;padding:3px 7px;white-space:nowrap;flex-shrink:0">✓ Selb</span>` : '')}
           ${isAdmin && r.etiqueta_impressa ? `<button onclick="reverterEtiquetaImpressa('${r._id}')"
             title="Reverter — etiqueta impressa por engano"
-            style="background:rgba(242,87,87,.1);border:1px solid rgba(242,87,87,.4);border-radius:6px;color:var(--danger);font-size:11px;font-weight:700;padding:3px 7px;cursor:pointer">↺ Reverter</button>` : ''}
+            style="background:rgba(242,87,87,.1);border:1px solid rgba(242,87,87,.4);border-radius:6px;color:var(--danger);font-size:11px;font-weight:700;padding:3px 7px;cursor:pointer;white-space:nowrap;flex-shrink:0">↺ Reverter</button>` : ''}
           ${(isAdmin || (currentUser && (currentUser.sector === 'PCP' || currentUser.sector === 'QUALIDADE'))) ? `<button onclick="toggleChamadoAberto('${r._id}', ${chamado ? 'false' : 'true'})"
             title="${chamado ? 'Marcar chamado como fechado' : 'Marcar como chamado aberto'}"
-            style="background:${chamado ? 'rgba(245,166,35,0.18)' : 'rgba(255,255,255,0.05)'};border:1px solid ${chamado ? 'rgba(245,166,35,0.55)' : 'rgba(255,255,255,0.18)'};border-radius:6px;color:${chamado ? '#f5a623' : 'var(--muted)'};font-size:11px;font-weight:700;padding:3px 7px;cursor:pointer">${chamado ? '📞 Aberto' : '📞 Chamado'}</button>` : (chamado ? `<span style="background:rgba(245,166,35,0.18);border:1px solid rgba(245,166,35,0.55);border-radius:6px;color:#f5a623;font-size:11px;font-weight:700;padding:3px 7px">📞 Aberto</span>` : '')}
+            style="background:${chamado ? 'rgba(245,166,35,0.18)' : 'rgba(255,255,255,0.05)'};border:1px solid ${chamado ? 'rgba(245,166,35,0.55)' : 'rgba(255,255,255,0.18)'};border-radius:6px;color:${chamado ? '#f5a623' : 'var(--muted)'};font-size:11px;font-weight:700;padding:3px 7px;cursor:pointer;white-space:nowrap;flex-shrink:0">${chamado ? '📞 Aberto' : '📞 Chamado'}</button>` : (chamado ? `<span style="background:rgba(245,166,35,0.18);border:1px solid rgba(245,166,35,0.55);border-radius:6px;color:#f5a623;font-size:11px;font-weight:700;padding:3px 7px;white-space:nowrap;flex-shrink:0">📞 Aberto</span>` : '')}
           ${canDelete ? `<button onclick="qualExcluirRegistro('${r._id}','${(r.selb||'').replace(/'/g,"\\'")}','${(r.equipamento||'').replace(/'/g,"\\'")}')"
             title="Excluir este registro"
-            style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.35);border-radius:6px;color:var(--danger);font-size:11px;font-weight:700;padding:3px 7px;cursor:pointer">🗑️ Excluir</button>` : ''}
+            style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.35);border-radius:6px;color:var(--danger);font-size:11px;font-weight:700;padding:3px 7px;cursor:pointer;white-space:nowrap;flex-shrink:0">🗑️ Excluir</button>` : ''}
         </div>
       </td>
-      <td style="width:85px;white-space:nowrap;font-size:11px;padding:6px 6px 6px 10px">${r.responsavel || '—'}</td>
-      <td style="width:115px;white-space:nowrap;font-family:var(--mono);font-size:11px;font-weight:700;color:var(--text);text-align:right;line-height:1.3;padding:6px 6px">
+      <td style="white-space:nowrap;font-size:11px;padding:6px 10px">${r.responsavel || '—'}</td>
+      <td style="white-space:nowrap;font-family:var(--mono);font-size:11px;font-weight:700;color:var(--text);text-align:right;line-height:1.35;padding:6px 8px">
         PB: ${Number(r.contador_pb ?? r.contador ?? 0).toLocaleString('pt-BR')}
         <button onclick="(function(btn,val){navigator.clipboard.writeText(val).then(function(){var o=btn.textContent;btn.textContent='✓';btn.style.color='var(--accent2)';setTimeout(function(){btn.textContent=o;btn.style.color='';},1500)}).catch(function(){});})(this,'${r.contador_pb ?? r.contador ?? 0}')"
           title="Copiar contador PB"
@@ -24014,7 +24464,7 @@ function renderQualRegistros(){
             style="margin-left:3px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:var(--muted);font-size:10px;font-weight:600;padding:1px 4px;cursor:pointer;transition:all .15s">⧉</button>
         ` : ''}
       </td>
-      <td style="width:55px;white-space:nowrap;font-size:11px;padding:6px 4px;text-align:center">
+      <td style="white-space:nowrap;font-size:11px;padding:6px 6px;text-align:center">
         ${(function(){
           const pedVal = r.pedido ? String(r.pedido).trim() : '';
           const rid = r._id || '';
@@ -24037,10 +24487,10 @@ function renderQualRegistros(){
           })(this,'${rid}','${selbVal}')" style="width:36px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:2px 3px;font-size:11px;font-family:var(--mono);text-align:center;outline:none;transition:width .15s" title="Clique para inserir nº do pedido" />`;
         })()}
       </td>
-      <td style="width:60px;white-space:nowrap;font-size:11px;color:var(--muted);padding:6px 6px;text-align:center">
+      <td style="white-space:nowrap;font-size:11px;color:var(--muted);padding:6px 8px;text-align:center">
         ${r.obs ? `<span title="${String(r.obs).replace(/"/g,'&quot;')}" style="display:inline-block;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle">${r.obs}</span>` : '<span style="color:var(--muted);opacity:.5">—</span>'}
       </td>
-      <td style="width:90px;white-space:nowrap;text-align:center;padding:6px 6px">
+      <td style="white-space:nowrap;text-align:center;padding:6px 8px">
         <div style="display:flex;flex-direction:column;align-items:center;gap:3px">
           <span style="display:inline-flex;align-items:center;gap:4px;background:rgba(74,222,128,0.12);border:1px solid rgba(74,222,128,0.40);border-radius:12px;padding:2px 7px;font-size:10px;font-weight:700;color:#4ade80;white-space:nowrap">
             ✅ Liberada
@@ -24051,7 +24501,7 @@ function renderQualRegistros(){
           </label>` : `<span style="font-size:10px;font-weight:600;color:${r.etiqueta_impressa ? '#4ade80' : 'var(--muted)'}">${r.etiqueta_impressa ? '✓ Concluída' : 'Pendente'}</span>`}
         </div>
       </td>
-      <td style="font-size:11px;color:var(--muted);padding:6px 8px;line-height:1.3">
+      <td style="min-width:220px;font-size:11px;color:var(--muted);padding:6px 10px;line-height:1.35;white-space:normal">
         <span style="color:var(--text);font-weight:600">${r.equipamento || '—'}</span>
         ${showChkBadge ? `<br><span title="Checklist atribuído a este registro (prioridade: mais antigos do dia)" style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:800;color:#22d3ee;background:rgba(34,211,238,.15);border:1px solid rgba(34,211,238,.5);border-radius:5px;padding:1px 6px;margin-top:3px">📋 Checklist</span>` : ''}
         ${(r.serie || getEquipSerie(r.selb)) ? `<br><span style="font-family:var(--mono);font-size:10px;color:var(--accent);opacity:.85;letter-spacing:.02em">S/N: ${r.serie || getEquipSerie(r.selb)}</span>` : ''}
@@ -27416,13 +27866,13 @@ function _fmovBuildDestList() {
   // Scrap fica disponível para movimentação manual.
   const _destinosManuais = FLUXOLAB_BOLSOES.filter(b => b.key !== 'LIBERADAS');
   container.innerHTML = _destinosManuais.map(b =>
-    '<label class="fmov-dest-item" style="display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:9px;border:1px solid var(--border);cursor:pointer;transition:all .12s;background:var(--bg3)"' +
+    '<label class="fmov-dest-item" style="display:flex;align-items:center;gap:6px;padding:7px 9px;min-width:0;border-radius:9px;border:1px solid var(--border);cursor:pointer;transition:all .12s;background:var(--bg3)"' +
     ' onmouseover="if(!this.querySelector(\'input\').checked){this.style.borderColor=\'' + b.border + '\';this.style.background=\'' + b.bg + '\'}"' +
     ' onmouseout="if(!this.querySelector(\'input\').checked){this.style.borderColor=\'var(--border)\';this.style.background=\'var(--bg3)\'}">' +
     '<input type="radio" name="fmov-dest" class="fmov-dest-radio" value="' + b.key + '"' +
-      ' onchange="_fmovOnDestChange(this)" style="accent-color:' + b.color + ';width:15px;height:15px;cursor:pointer;flex-shrink:0">' +
-    '<span style="font-size:16px">' + b.icon + '</span>' +
-    '<span style="font-size:12px;font-weight:600;color:var(--text);flex:1">' + b.label + '</span>' +
+      ' onchange="_fmovOnDestChange(this)" style="accent-color:' + b.color + ';width:14px;height:14px;cursor:pointer;flex-shrink:0">' +
+    '<span style="font-size:14px;flex-shrink:0">' + b.icon + '</span>' +
+    '<span style="font-size:11.5px;font-weight:600;color:var(--text);flex:1;min-width:0;line-height:1.2;overflow-wrap:break-word">' + b.label + '</span>' +
     '</label>'
   ).join('');
 }
