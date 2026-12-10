@@ -2005,7 +2005,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
     <!-- Tabela (esquerda) + gráficos (direita, aproveitando o espaço livre) -->
     <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start">
     <div style="flex:1 1 560px;min-width:0">
-    <div style="background:var(--bg2);border:1px solid var(--border);border-radius:14px;padding:20px">
+    <div style="background:var(--bg2);border:1px solid var(--border);border-radius:14px;padding:16px">
       <div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:14px">Detalhe por profissional</div>
       <div style="overflow-x:auto">
       <table class="rtbl" id="rel-table">
@@ -2014,8 +2014,8 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
           <th class="sortable" onclick="setRelSort('sector')">Setor</th>
           <th class="sortable" onclick="setRelSort('diasTrab')">Dias Ativos</th>
           <th class="sortable" onclick="setRelSort('totalDia')">Total Concluídas</th>
-          <th class="sortable" onclick="setRelSort('approved')">Aprovadas</th>
           <th class="sortable" onclick="setRelSort('reprov')">Reprovadas</th>
+          <th class="sortable" onclick="setRelSort('reprovPct')" title="Percentual de reprovadas: Reprovadas ÷ (Concluídas + Reprovadas)">% Reprov.</th>
           <th class="sortable" onclick="setRelSort('scrap')">SCRAP</th>
           <th class="sortable" onclick="setRelSort('media')">Média/Dia</th>
           <th class="sortable" onclick="setRelSort('melhor')">Melhor Dia</th>
@@ -5176,7 +5176,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.19.1/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="supabase-compat-shim.js?v=6"></script>
-<script src="app.js?v=124"></script>
+<script src="app.js?v=127"></script>
 <script src="manutencao.js?v=2"></script>
 <script src="admin-badges.js?v=1"></script>
 <script src="topbar-tabs.js?v=3"></script>

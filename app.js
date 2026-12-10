@@ -7586,12 +7586,18 @@ async function startSolicitacoesPecasListener(){
   // Carrega dados iniciais do Supabase
   async function _reloadSolicitacoes(){
     let q = _supa.from('solicitacoes_pecas').select('*').order('ts', { ascending: false }).limit(200); // OTIMIZAÇÃO LOG QUERY: limite para evitar varredura completa da tabela
+    let qPend = _supa.from('solicitacoes_pecas').select('*').eq('lida', false).order('ts', { ascending: false }).limit(500);
     if(currentUser && !currentUser.isAdmin) {
       q = q.eq('uid', currentUser.id);
+      qPend = qPend.eq('uid', currentUser.id);
     }
-    const { data } = await q;
+    const [resRecent, resPend] = await Promise.all([
+      q,
+      Promise.resolve(qPend).catch(() => ({ data: [] }))
+    ]);
     const novo = {};
-    (data || []).forEach(r => { novo[r.id] = r.raw || r; });
+    ((resPend && resPend.data) || []).forEach(r => { novo[r.id] = r.raw || r; });
+    ((resRecent && resRecent.data) || []).forEach(r => { novo[r.id] = r.raw || r; });
     if(currentUser && currentUser.isAdmin && _pecasIdsConhecidos !== null){
       const idsNovos = Object.keys(novo).filter(id => !_pecasIdsConhecidos.has(id));
       if(idsNovos.length > 0){
@@ -16613,7 +16619,9 @@ function renderRelatorios(){
     const okPorDiaCounts = Object.values(okPorDia).map(d => window._relDeduplicarActive ? d.set.size : d.count);
     const media  = diasTrab > 0 ? (approved / diasTrab) : 0;
     const melhor = okPorDiaCounts.length > 0 ? Math.max(...okPorDiaCounts) : 0;
-    return {u, approved, reprov, scrap, totalDia, activeSec, eff, diasTrab, media, melhor};
+    const baseAprovReprov = totalDia + reprov;
+    const reprovPct = baseAprovReprov > 0 ? (reprov / baseAprovReprov) * 100 : -1;
+    return {u, approved, reprov, reprovPct, baseAprovReprov, scrap, totalDia, activeSec, eff, diasTrab, media, melhor};
   });
 
   // KPIs
@@ -16626,9 +16634,12 @@ function renderRelatorios(){
     : src.filter(h=>h.status==='ok').length;
   const totReprov = stats.reduce((a,s)=>a+s.reprov,0);
   const totScrap  = stats.reduce((a,s)=>a+s.scrap,0);
+  const totBaseAR = totAprov + totReprov;
+  const totReprovPctTxt = totBaseAR > 0 ? ((totReprov / totBaseAR) * 100).toFixed(1) + '%' : '—';
   document.getElementById('rel-kpi').innerHTML=`
     <div class="sum-card"><div class="slbl">✅ Aprovadas</div><div class="sval" style="color:var(--accent2)">${totAprov}</div></div>
     <div class="sum-card"><div class="slbl">❌ Reprovadas</div><div class="sval" style="color:var(--danger)">${totReprov}</div></div>
+    <div class="sum-card" title="Reprovadas ÷ (Aprovadas + Reprovadas): ${totReprov} / ${totBaseAR}"><div class="slbl">📉 % Reprovadas</div><div class="sval" style="color:var(--warn)">${totReprovPctTxt}</div></div>
     <div class="sum-card"><div class="slbl">🗑️ SCRAP</div><div class="sval" style="color:var(--purple)">${totScrap}</div></div>`;
 
   // Renderizar checkboxes de seleção de profissionais
@@ -16674,22 +16685,23 @@ function renderRelatorios(){
 
   // Detail table
   const tbody=document.getElementById('rel-body');
-  if(!stats.length){ tbody.innerHTML=`<tr><td colspan="10" class="empty">Sem dados.</td></tr>`; return; }
+  if(!stats.length){ tbody.innerHTML=`<tr><td colspan="9" class="empty">Sem dados.</td></tr>`; return; }
 
   // ── Aplica ordenação ──
   const _colValRel = (s, col) => {
-    if(col==='name')     return s.u.name.toLowerCase();
-    if(col==='sector')   return s.u.sector.toLowerCase();
-    if(col==='totalDia') return s.totalDia;
-    if(col==='meta')     return Math.round((s.totalDia/8)*100);
-    if(col==='approved') return s.approved;
-    if(col==='reprov')   return s.reprov;
-    if(col==='scrap')    return s.scrap;
-    if(col==='diasTrab') return s.diasTrab;
-    if(col==='activeSec')return s.activeSec;
-    if(col==='eff')      return s.eff;
-    if(col==='media')    return s.media;
-    if(col==='melhor')   return s.melhor;
+    if(col==='name')      return s.u.name.toLowerCase();
+    if(col==='sector')    return s.u.sector.toLowerCase();
+    if(col==='totalDia')  return s.totalDia;
+    if(col==='meta')      return Math.round((s.totalDia/8)*100);
+    if(col==='approved')  return s.approved;
+    if(col==='reprov')    return s.reprov;
+    if(col==='reprovPct') return s.reprovPct;
+    if(col==='scrap')     return s.scrap;
+    if(col==='diasTrab')  return s.diasTrab;
+    if(col==='activeSec') return s.activeSec;
+    if(col==='eff')       return s.eff;
+    if(col==='media')     return s.media;
+    if(col==='melhor')    return s.melhor;
     return 0;
   };
   const sortedStats = [...stats].sort((a,b)=>{
@@ -16700,19 +16712,24 @@ function renderRelatorios(){
   });
   _applySortIndicators('rel-thead', _relSort.col, _relSort.dir);
 
-  tbody.innerHTML=sortedStats.map(s=>`<tr>
+  tbody.innerHTML=sortedStats.map(s=>{
+    const pctTxt = s.reprovPct >= 0 ? s.reprovPct.toFixed(1) + '%' : '—';
+    const pctColor = s.reprovPct < 0 ? 'var(--muted)' : (s.reprovPct === 0 ? 'var(--accent2)' : (s.reprovPct > 10 ? 'var(--danger)' : 'var(--warn)'));
+    const pctTitle = s.baseAprovReprov > 0 ? `Reprovadas ÷ (Concluídas + Reprovadas): ${s.reprov} / ${s.baseAprovReprov}` : 'Sem concluídas nem reprovadas no período';
+    return `<tr>
     <td style="font-weight:500">
       <span onclick="openRelProfDetail('${s.u.id}')" style="cursor:pointer;color:var(--accent);text-decoration:underline dotted;text-underline-offset:3px;transition:color .15s" onmouseover="this.style.color='var(--text)'" onmouseout="this.style.color='var(--accent)'">${s.u.name}</span>
     </td>
     <td><span class="stag stag-${sc(s.u.sector)}">${s.u.sector}</span></td>
     <td style="font-family:var(--mono);color:var(--muted)">${s.diasTrab}</td>
     <td style="font-family:var(--mono);color:var(--accent2);font-weight:600">${s.totalDia}</td>
-    <td style="font-family:var(--mono);color:var(--accent2)">${s.approved}</td>
     <td style="font-family:var(--mono);color:var(--danger)">${s.reprov}</td>
+    <td style="font-family:var(--mono);color:${pctColor};font-weight:600;white-space:nowrap" title="${pctTitle}">${pctTxt}</td>
     <td style="font-family:var(--mono);color:var(--purple)">${s.scrap}</td>
     <td style="font-family:var(--mono);color:var(--warn)">${s.diasTrab>0 ? s.media.toFixed(1) : '—'}</td>
     <td style="font-family:var(--mono);color:var(--accent)">${s.melhor}</td>
-  </tr>`).join('');
+  </tr>`;
+  }).join('');
 }
 
 
@@ -33539,7 +33556,7 @@ async function fluxolabVerificarPedidosRegistrados(btn) {
 // ── v2: timestamp de boot + set de bipes em andamento (anti-loop / anti-histórico) ──
 window._labBootTs = window._labBootTs || Date.now();
 window._labBipesEmAndamento = window._labBipesEmAndamento || new Set();
-const _LAB_HIST_MS = 24 * 60 * 60 * 1000; // 24 horas — entregas mais antigas que isso são histórico
+const _LAB_HIST_MS = 10 * 24 * 60 * 60 * 1000; // 10 dias — entregas mais antigas que isso são histórico
 
 // ── 1. Injetar <th>Código</th> na tabela assim que o DOM estiver pronto ──────
 (function injetarColunaCodigo(){
@@ -33884,7 +33901,7 @@ window._renderSolicitacoesPanel = function(panelId, q){
         + '</div>'
       ) : '';
 
-      return '<div style="background:rgba(0,0,0,.3);border:1px solid #000;box-shadow:inset 0 1px 0 rgba(255,255,255,.05);border-radius:9px;padding:7px 9px;margin-top:6px">'
+      return '<div class="bolsao-item" data-sol-id="' + safeId + '" style="background:rgba(0,0,0,.3);border:1px solid #000;box-shadow:inset 0 1px 0 rgba(255,255,255,.05);border-radius:9px;padding:7px 9px;margin-top:6px">'
         + '<div class="bolsao-item-row">'
           + '<span style="font-size:13px;font-weight:800;color:#ff6600;letter-spacing:0.3px;line-height:1.25">🔩 ' + (p.peca||'—') + qtdLabel + '</span>'
         + '</div>'
@@ -34217,8 +34234,10 @@ window.entregarPecaComCodigo = async function(id, selb) {
 
   // Lê o registro ANTES de qualquer escrita para aplicar guardas
   var recAtual = null;
+  var _spRecTs = 0;
   try{
-    const { data: _spRec } = await _supa.from('solicitacoes_pecas').select('raw').eq('id', id).single();
+    const { data: _spRec } = await _supa.from('solicitacoes_pecas').select('raw, ts').eq('id', id).single();
+    _spRecTs = Number((_spRec && _spRec.ts) || 0);
     recAtual = (_spRec && _spRec.raw) || _solicitacoesPecas[id] || {};
   }catch(e){
     window._labPopup('Erro ao ler solicitação', String(e.message||e), 'erro');
@@ -34226,12 +34245,12 @@ window.entregarPecaComCodigo = async function(id, selb) {
     return;
   }
 
-  // GUARDA 1 — Histórico: registro anterior ao boot - 10 min NÃO dá baixa
-  var refTs = Number(recAtual.entregueTs || recAtual.ts || 0);
+  // GUARDA 1 — Histórico: registro anterior ao boot - 10 dias NÃO dá baixa
+  var refTs = Number(recAtual.entregueTs || recAtual.ts || _spRecTs || 0);
   if(refTs && refTs < (window._labBootTs - _LAB_HIST_MS)){
     window._labPopup(
       'Solicitação histórica',
-      'Esta solicitação é anterior ao carregamento da página e <b>não dá baixa automática</b> no estoque do Pietro.<br><br>' +
+      'Esta solicitação tem mais de <b>10 dias</b> e <b>não dá baixa automática</b> no estoque do Pietro.<br><br>' +
       'Se precisar registrar baixa retroativa, faça direto no sistema do Pietro.',
       'aviso'
     );
@@ -36772,114 +36791,500 @@ window._copiarSelb = function (selb, btn) {
 };
 
 /* ════════════════════════════════════════════════════════════════════
-   PATCH — Sugestão de código mais usado por peça (últimos 120 dias)
+   PATCH — Referência de códigos mais usados por peça (últimos 90 dias)
    --------------------------------------------------------------------
    Para cada solicitação pendente em "SELBs Aguardando Peças", consulta
-   o histórico em `_solicitacoesPecas` (que alimenta o "Registro de
-   Solicitações do Dia") e mostra ao lado do nome da peça o código de
-   produto mais frequente para o MESMO modelo de equipamento + MESMA
-   peça nos últimos 120 dias. Inclui um botão para copiar o código
-   (e preencher o campo de bipe).
+   os últimos 90 dias de entregas com código bipado diretamente na tabela
+   `solicitacoes_pecas` do Supabase (com cache em localStorage + mescla em
+   tempo real com `_solicitacoesPecas`), e exibe ao lado do nome da peça
+   a referência dos códigos utilizados nos últimos 90 dias para o MESMO
+   modelo de equipamento + MESMA peça (preservando separação por cor de
+   toner e por descrição em "Outras", sem bloquear observações livres
+   como "ja foi pega" / "ja fornecida").
    ════════════════════════════════════════════════════════════════════ */
 (function(){
   'use strict';
-  var _MS_120D = 120 * 24 * 60 * 60 * 1000;
+  var _MS_90D    = 90 * 24 * 60 * 60 * 1000;
+  var _CACHE_KEY = 'labtech_codigos_90d_v1';
+  var _CACHE_TTL = 60 * 60 * 1000; // 60 min (novas entregas da sessão entram via merge ao vivo)
+  var _RETRY_MS  = 30 * 1000;
+
+  var _STOPWORDS = {
+    DE:1, DA:1, DO:1, DAS:1, DOS:1, E:1, A:1, O:1, AS:1, OS:1,
+    COM:1, PARA:1, PRA:1, NO:1, NA:1, NOS:1, NAS:1, UM:1, UMA:1
+  };
+
+  var _hasOwn = Object.prototype.hasOwnProperty;
+  function _has(o, k){ return !!(o && _hasOwn.call(o, k)); }
+
+  function _escHtml(s){
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
 
   function _norm(s){
     return String(s == null ? '' : s)
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
       .toUpperCase()
+      .replace(/[-_./\\()\[\]{}|#@!?*,;:'"]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
   }
 
-  // Normaliza a obs para uma chave canônica de cor de toner.
-  // "black", "BK", "B", "K" → "BLACK"; "Y", "yellow", "amarelo" → "YELLOW"; etc.
-  // Obs que não são cores de toner são retornadas normalizadas sem alteração.
-  function _normObs(obs){
+  function _isOutras(pcN){
+    return pcN === 'OUTRAS' || pcN === 'OUTRA' || pcN === 'OUTROS';
+  }
+
+  function _isConsumablePeca(pcN){
+    return /(TONER|CARTUCHO|TINTA|REFIL|GARRAFA|IMAGEM|REVELA|CILINDRO|TAMBOR)/.test(pcN || '');
+  }
+
+  // Extrai cor de toner da obs. Retorna:
+  // - 'YELLOW' | 'MAGENTA' | 'CYAN' | 'BLACK' | 'COLOR' quando 1 cor é identificada
+  // - '__MULTI_COLOR__' quando múltiplas cores aparecem na mesma obs
+  // - '' quando obs é texto livre (ex: "ja foi pega", "ja fornecida")
+  function _extractTonerColor(obs, pcN){
     var s = _norm(obs);
     if(!s) return '';
-    var aliases = {
-      'Y': 'YELLOW', 'YELLOW': 'YELLOW', 'AMARELO': 'YELLOW',
-      'M': 'MAGENTA', 'MAGENTA': 'MAGENTA',
-      'C': 'CYAN',    'CIANO': 'CYAN',    'CYAN': 'CYAN',
-      'B': 'BLACK',   'BK': 'BLACK',      'K': 'BLACK', 'BLACK': 'BLACK', 'PRETO': 'BLACK',
+    var exactAliases = {
+      'Y': 'YELLOW',  'AM': 'YELLOW',
+      'M': 'MAGENTA', 'MG': 'MAGENTA',
+      'C': 'CYAN',    'CN': 'CYAN',   'CY': 'CYAN',
+      'B': 'BLACK',   'BK': 'BLACK',  'K': 'BLACK', 'PR': 'BLACK'
     };
-    return aliases[s] || s;
-  }
+    if(_has(exactAliases, s)) return exactAliases[s];
 
-  // Cache curto para evitar varrer todo o histórico em cada render
-  var _cache = { ts: 0, key: '', map: null };
+    var found = Object.create(null);
+    if(/\b(YELLOW|AMARELO|AMARELA)\b/.test(s))        found.YELLOW  = true;
+    if(/\b(MAGENTA)\b/.test(s))                       found.MAGENTA = true;
+    if(/\b(CYAN|CIANO|CYANO)\b/.test(s))              found.CYAN    = true;
+    if(/\b(BLACK|PRETO|PRETA|BK)\b/.test(s))          found.BLACK   = true;
+    if(/\b(TRICOLOR|COLORIDO|COLORIDA)\b/.test(s))    found.COLOR   = true;
+    if(_isConsumablePeca(pcN) && /\bAZUL\b/.test(s))  found.CYAN    = true;
 
-  function _buildIndex(){
-    var src = (typeof _solicitacoesPecas !== 'undefined' && _solicitacoesPecas) ? _solicitacoesPecas : {};
-    var keys = Object.keys(src);
-    var key  = keys.length + ':' + (keys[keys.length-1] || '');
-    var now  = Date.now();
-    if(_cache.map && _cache.key === key && (now - _cache.ts) < 15000) return _cache.map;
-
-    var cutoff = now - _MS_120D;
-    // map[eq][peca] = { porObs:{ obsN:{ codigo:count } }, total:{ codigo:count } }
-    var map = Object.create(null);
-    for(var i=0; i<keys.length; i++){
-      var r = src[keys[i]];
-      if(!r) continue;
-      var cod = r.codigoBipe;
-      if(!cod) continue;
-      var ts  = r.entregueTs || r.ts || 0;
-      if(ts < cutoff) continue;
-      var eqN = _norm(r.equipamento);
-      var pcN = _norm(r.peca);
-      if(!eqN || !pcN) continue;
-      var obN = _normObs(r.obs); // chave canônica de cor (ex: "black"/"BK"/"B" → "BLACK")
-      var codU = String(cod).trim().toUpperCase();
-      if(!codU) continue;
-      if(!map[eqN]) map[eqN] = Object.create(null);
-      if(!map[eqN][pcN]) map[eqN][pcN] = { porObs: Object.create(null), total: Object.create(null) };
-      var bucket = map[eqN][pcN];
-      bucket.total[codU] = (bucket.total[codU] || 0) + 1;
-      if(obN){
-        if(!bucket.porObs[obN]) bucket.porObs[obN] = Object.create(null);
-        bucket.porObs[obN][codU] = (bucket.porObs[obN][codU] || 0) + 1;
+    // Detecta listas curtas só de siglas de cor, ex: "C M Y K" ou "Y E M"
+    var tokens = s.split(' ');
+    var nonIgnored = 0, shortColorHits = Object.create(null), allShortColors = true;
+    for(var i = 0; i < tokens.length; i++){
+      var tk = tokens[i];
+      if(!tk || tk === 'E' || tk === 'OU' || tk === 'TONER' || tk === 'CARTUCHO' || tk === 'COR' || tk === 'CORES') continue;
+      nonIgnored++;
+      if(_has(exactAliases, tk)){
+        shortColorHits[exactAliases[tk]] = true;
+      } else {
+        allShortColors = false;
       }
     }
-    _cache = { ts: now, key: key, map: map };
-    return map;
-  }
-
-  function _best(counts){
-    var k = null, n = 0;
-    for(var c in counts){ if(counts[c] > n){ k = c; n = counts[c]; } }
-    return k ? { codigo: k, ocorrencias: n } : null;
-  }
-
-  window._codigoMaisUsadoUltimos120 = function(equipamento, peca, obs){
-    var eqN = _norm(equipamento), pcN = _norm(peca), obN = _normObs(obs);
-    if(!eqN || !pcN) return null;
-    var idx = _buildIndex();
-    var bucket = idx[eqN] && idx[eqN][pcN];
-    if(!bucket) return null;
-    // Se há obs (cor de toner): busca APENAS dentro do bucket da cor
-    // NÃO faz fallback para bucket.total — evita sugerir código de outra cor
-    if(obN){
-      return bucket.porObs[obN] ? _best(bucket.porObs[obN]) : null;
+    if(nonIgnored >= 1 && allShortColors){
+      for(var c in shortColorHits) found[c] = true;
     }
-    // Sem obs: usa total (qualquer entrega anterior para este equip+peça)
-    return _best(bucket.total);
+
+    var colors = Object.keys(found);
+    if(colors.length === 1) return colors[0];
+    if(colors.length > 1) return '__MULTI_COLOR__';
+    return '';
+  }
+
+  function _extractVoltage(obs){
+    var s = _norm(obs);
+    if(!s) return '';
+    var has110 = /\b(110V?|127V?)\b/.test(s);
+    var has220 = /\b(220V?)\b/.test(s);
+    if(has110 && !has220) return '110V';
+    if(has220 && !has110) return '220V';
+    return '';
+  }
+
+  function _normOutrasObs(obs){
+    var s = _norm(obs);
+    if(!s) return '';
+    var tokens = s.split(' ').filter(function(t){ return t && !_STOPWORDS[t]; });
+    return tokens.length ? tokens.join(' ') : s;
+  }
+
+  function _addEntry(map, eqRaw, pcRaw, obsRaw, codRaw){
+    var codU = String(codRaw == null ? '' : codRaw).trim().toUpperCase();
+    if(!codU || codU === 'NULL' || codU === 'UNDEFINED') return;
+    var eqN = _norm(eqRaw);
+    var pcN = _norm(pcRaw);
+    if(!eqN || !pcN || pcN.indexOf('CADASTRAR SELB') !== -1) return;
+
+    if(!_has(map, eqN)) map[eqN] = Object.create(null);
+    if(!_has(map[eqN], pcN)) map[eqN][pcN] = { porObs: Object.create(null), total: Object.create(null) };
+    var bucket = map[eqN][pcN];
+
+    if(_isOutras(pcN)){
+      var outK = _normOutrasObs(obsRaw);
+      if(!outK) return;
+      if(!_has(bucket.porObs, outK)) bucket.porObs[outK] = Object.create(null);
+      bucket.porObs[outK][codU] = (bucket.porObs[outK][codU] || 0) + 1;
+      return;
+    }
+
+    bucket.total[codU] = (bucket.total[codU] || 0) + 1;
+
+    var cor = _extractTonerColor(obsRaw, pcN);
+    if(cor && cor !== '__MULTI_COLOR__'){
+      var ck = 'COLOR:' + cor;
+      if(!_has(bucket.porObs, ck)) bucket.porObs[ck] = Object.create(null);
+      bucket.porObs[ck][codU] = (bucket.porObs[ck][codU] || 0) + 1;
+    }
+
+    var volt = _extractVoltage(obsRaw);
+    if(volt){
+      var vk = 'VOLT:' + volt;
+      if(!_has(bucket.porObs, vk)) bucket.porObs[vk] = Object.create(null);
+      bucket.porObs[vk][codU] = (bucket.porObs[vk][codU] || 0) + 1;
+    }
+  }
+
+  // ── Estado do índice remoto (90 dias do Supabase) + cache local ────
+  var _remoteMap      = null;
+  var _remoteSyncTs   = 0;
+  var _remoteSeenIds  = null;
+  var _remoteIndexVer = 0;
+  var _fetchInFlight  = false;
+  var _lastFailTs     = 0;
+  var _mergedCache    = { ver: '', map: null };
+  var _openExtraIds   = new Set();
+
+  // Hidrata cache local imediatamente (0ms no boot / F5)
+  (function _hydrateCache(){
+    try {
+      var raw = localStorage.getItem(_CACHE_KEY);
+      if(!raw) return;
+      var parsed = JSON.parse(raw);
+      if(parsed && parsed.v === 1 && parsed.map && typeof parsed.map === 'object' && parsed.ts > 0){
+        if((Date.now() - parsed.ts) < (24 * 60 * 60 * 1000)){
+          _remoteMap = parsed.map;
+          _remoteSyncTs = Number(parsed.ts) || 0;
+          _remoteIndexVer = 1;
+        }
+      }
+    } catch(_){}
+  })();
+
+  function _isCanceledOrRemoved(v1, v2){
+    return v1 === true || v1 === 'true' || v2 === true || v2 === 'true';
+  }
+
+  async function _fetchHistorico90Dias(force){
+    if(typeof _supa === 'undefined' || !_supa) return;
+    if(typeof currentUser === 'undefined' || !currentUser) return;
+    if(_fetchInFlight) return;
+    var now = Date.now();
+    if(!force && _remoteMap && _remoteSyncTs && (now - _remoteSyncTs) < _CACHE_TTL) return;
+    if(!force && _lastFailTs && (now - _lastFailTs) < _RETRY_MS) return;
+
+    _fetchInFlight = true;
+    var syncStartTs = Date.now();
+    var cutoff = syncStartTs - _MS_90D;
+    var querySince = cutoff - (10 * 24 * 60 * 60 * 1000); // folga de 10d para pedidos criados antes e entregues dentro dos 90d
+
+    try {
+      var PAGE = 1000;
+      var MAX_PAGES = 25;
+      var map = Object.create(null);
+      var seenIds = new Set();
+      var useFallback = false;
+
+      for(var page = 0; page < MAX_PAGES; page++){
+        var from = page * PAGE;
+        var rows = null;
+
+        if(!useFallback){
+          var res = await _supa
+            .from('solicitacoes_pecas')
+            .select('id,selb,equipamento,peca,obs,ts,rawEq:raw->>equipamento,rawPeca:raw->>peca,rawObs:raw->>obs,codigoBipe:raw->>codigoBipe,entregueTs:raw->>entregueTs,cancelada:raw->>cancelada,removida:raw->>removida')
+            .eq('lida', true)
+            .gte('ts', querySince)
+            .not('raw->>codigoBipe', 'is', null)
+            .order('ts', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, from + PAGE - 1);
+
+          if(!res.error && Array.isArray(res.data)){
+            rows = res.data;
+          } else {
+            useFallback = true;
+          }
+        }
+
+        if(useFallback){
+          var fb = await _supa
+            .from('solicitacoes_pecas')
+            .select('id,selb,equipamento,peca,obs,ts,raw')
+            .eq('lida', true)
+            .gte('ts', querySince)
+            .order('ts', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, from + PAGE - 1);
+          if(fb.error) throw fb.error;
+          rows = fb.data || [];
+        }
+
+        for(var i = 0; i < rows.length; i++){
+          var row = rows[i];
+          if(!row) continue;
+          if(row.id != null){
+            var sid = String(row.id);
+            if(seenIds.has(sid)) continue;
+            seenIds.add(sid);
+          }
+          var rawObj = (row.raw && typeof row.raw === 'object') ? row.raw : null;
+          var canc = rawObj ? rawObj.cancelada : row.cancelada;
+          var remv = rawObj ? rawObj.removida  : row.removida;
+          if(_isCanceledOrRemoved(canc, remv)) continue;
+
+          var cod = row.codigoBipe
+            || (rawObj && (rawObj.codigoBipe || (rawObj._supabaseBaixa && rawObj._supabaseBaixa.payload && rawObj._supabaseBaixa.payload.p_code)))
+            || '';
+          if(!cod) continue;
+
+          var refTs = Number((rawObj ? rawObj.entregueTs : row.entregueTs) || row.ts || (rawObj && rawObj.ts) || 0);
+          if(refTs && refTs < cutoff) continue;
+
+          var eq = row.equipamento || row.rawEq || (rawObj && rawObj.equipamento)
+            || (row.selb && typeof getEquipName === 'function' ? getEquipName(row.selb) : '') || '';
+          var pc = row.peca || row.rawPeca || (rawObj && rawObj.peca) || '';
+          var ob = row.obs  || row.rawObs  || (rawObj && rawObj.obs)  || '';
+          _addEntry(map, eq, pc, ob, cod);
+        }
+
+        if(rows.length < PAGE) break;
+      }
+
+      _remoteMap = map;
+      _remoteSyncTs = syncStartTs;
+      _remoteSeenIds = seenIds;
+      _remoteIndexVer++;
+      _lastFailTs = 0;
+      _mergedCache = { ver: '', map: null };
+
+      try {
+        localStorage.setItem(_CACHE_KEY, JSON.stringify({ v: 1, ts: syncStartTs, map: map }));
+      } catch(_){}
+
+      requestAnimationFrame(function(){ _injetarSugestoes(true); });
+    } catch(e){
+      _lastFailTs = Date.now();
+      console.warn('[LabTech] Falha ao carregar referência de códigos 90d:', e && e.message || e);
+    } finally {
+      _fetchInFlight = false;
+    }
+  }
+
+  function _ensureHistorico90Dias(){
+    if(typeof _supa === 'undefined' || !_supa) return;
+    if(typeof currentUser === 'undefined' || !currentUser) return;
+    if(_fetchInFlight) return;
+    var now = Date.now();
+    if(_remoteMap && _remoteSyncTs && (now - _remoteSyncTs) < _CACHE_TTL) return;
+    if(_lastFailTs && (now - _lastFailTs) < _RETRY_MS) return;
+    _fetchHistorico90Dias(false);
+  }
+
+  function _cloneCounts(srcObj){
+    var out = Object.create(null);
+    if(!srcObj) return out;
+    for(var k in srcObj){ if(_has(srcObj, k)) out[k] = srcObj[k]; }
+    return out;
+  }
+
+  function _cloneMap(srcMap){
+    var out = Object.create(null);
+    if(!srcMap) return out;
+    for(var eq in srcMap){
+      if(!_has(srcMap, eq)) continue;
+      out[eq] = Object.create(null);
+      var pcs = srcMap[eq];
+      for(var pc in pcs){
+        if(!_has(pcs, pc)) continue;
+        var b = pcs[pc];
+        var po = Object.create(null);
+        if(b && b.porObs){
+          for(var ob in b.porObs){
+            if(_has(b.porObs, ob)) po[ob] = _cloneCounts(b.porObs[ob]);
+          }
+        }
+        out[eq][pc] = {
+          total: _cloneCounts(b && b.total),
+          porObs: po
+        };
+      }
+    }
+    return out;
+  }
+
+  function _buildIndexWithVer(){
+    var src = (typeof _solicitacoesPecas !== 'undefined' && _solicitacoesPecas) ? _solicitacoesPecas : {};
+    var keys = Object.keys(src);
+    var now = Date.now();
+    var cutoff = now - _MS_90D;
+
+    var liveRows = [];
+    var liveMaxTs = 0;
+    for(var i = 0; i < keys.length; i++){
+      var id = keys[i];
+      var r = src[id];
+      if(!r || _isCanceledOrRemoved(r.cancelada, r.removida)) continue;
+      var cod = r.codigoBipe || (r._supabaseBaixa && r._supabaseBaixa.payload && r._supabaseBaixa.payload.p_code);
+      if(!cod) continue;
+      var ts = Number(r.entregueTs || r.ts || 0);
+      if(ts < cutoff) continue;
+      if(_remoteMap){
+        if(_remoteSeenIds && _remoteSeenIds.has(String(id))) continue;
+        if(_remoteSyncTs && ts <= _remoteSyncTs) continue;
+      }
+      liveRows.push(r);
+      if(ts > liveMaxTs) liveMaxTs = ts;
+    }
+
+    var ver = _remoteIndexVer + ':' + liveRows.length + ':' + liveMaxTs;
+    if(_mergedCache.map && _mergedCache.ver === ver){
+      return { ver: ver, map: _mergedCache.map };
+    }
+
+    var map;
+    if(_remoteMap && !liveRows.length){
+      map = _remoteMap;
+    } else {
+      map = _remoteMap ? _cloneMap(_remoteMap) : Object.create(null);
+      for(var j = 0; j < liveRows.length; j++){
+        var lr = liveRows[j];
+        var eq = lr.equipamento || (lr.selb && typeof getEquipName === 'function' ? getEquipName(lr.selb) : '') || '';
+        var lc = lr.codigoBipe || (lr._supabaseBaixa && lr._supabaseBaixa.payload && lr._supabaseBaixa.payload.p_code);
+        _addEntry(map, eq, lr.peca, lr.obs, lc);
+      }
+    }
+
+    _mergedCache = { ver: ver, map: map };
+    return { ver: ver, map: map };
+  }
+
+  function _topCodes(counts, maxItems){
+    if(!counts) return null;
+    var arr = [];
+    var totalUsos = 0;
+    for(var c in counts){
+      if(!_has(counts, c)) continue;
+      var n = Number(counts[c]) || 0;
+      if(n > 0){
+        arr.push({ codigo: c, ocorrencias: n });
+        totalUsos += n;
+      }
+    }
+    if(!arr.length) return null;
+    arr.sort(function(a, b){
+      if(b.ocorrencias !== a.ocorrencias) return b.ocorrencias - a.ocorrencias;
+      return a.codigo < b.codigo ? -1 : (a.codigo > b.codigo ? 1 : 0);
+    });
+    return {
+      codigo: arr[0].codigo,
+      ocorrencias: arr[0].ocorrencias,
+      totalUsos: totalUsos,
+      codigos: arr.slice(0, maxItems || 5)
+    };
+  }
+
+  function _matchOutrasFuzzy(porObs, outK){
+    var reqTokens = outK.split(' ').filter(Boolean);
+    if(reqTokens.length < 2) return null;
+    var reqSet = Object.create(null);
+    for(var i = 0; i < reqTokens.length; i++) reqSet[reqTokens[i]] = true;
+
+    var bestKey = null, bestScore = 0;
+    for(var k in porObs){
+      if(!_has(porObs, k)) continue;
+      var kTokens = k.split(' ').filter(Boolean);
+      if(kTokens.length < 2) continue;
+      var inter = 0;
+      var kSet = Object.create(null);
+      for(var j = 0; j < kTokens.length; j++){
+        kSet[kTokens[j]] = true;
+        if(reqSet[kTokens[j]]) inter++;
+      }
+      if(inter < 2) continue;
+      var union = Object.keys(reqSet).length + Object.keys(kSet).length - inter;
+      var jaccard = union > 0 ? (inter / union) : 0;
+      if(jaccard >= 0.65 && jaccard > bestScore){
+        bestScore = jaccard;
+        bestKey = k;
+      }
+    }
+    return bestKey ? porObs[bestKey] : null;
+  }
+
+  function _lookupInMap(idx, equipamento, peca, obs){
+    var eqN = _norm(equipamento), pcN = _norm(peca);
+    if(!eqN || !pcN || pcN.indexOf('CADASTRAR SELB') !== -1) return null;
+    var eqBucket = _has(idx, eqN) ? idx[eqN] : null;
+    var bucket = (eqBucket && _has(eqBucket, pcN)) ? eqBucket[pcN] : null;
+    if(!bucket) return null;
+
+    if(_isOutras(pcN)){
+      var outK = _normOutrasObs(obs);
+      if(!outK) return null;
+      if(bucket.porObs && _has(bucket.porObs, outK)){
+        return _topCodes(bucket.porObs[outK], 5);
+      }
+      var fuzzyCounts = bucket.porObs ? _matchOutrasFuzzy(bucket.porObs, outK) : null;
+      return fuzzyCounts ? _topCodes(fuzzyCounts, 5) : null;
+    }
+
+    var cor = _extractTonerColor(obs, pcN);
+    if(cor === '__MULTI_COLOR__') return null;
+    if(cor){
+      // Se há cor de toner explícita: busca APENAS dentro da cor (nunca mistura cores)
+      var ck = 'COLOR:' + cor;
+      return (bucket.porObs && _has(bucket.porObs, ck)) ? _topCodes(bucket.porObs[ck], 5) : null;
+    }
+
+    var volt = _extractVoltage(obs);
+    if(volt){
+      var vk = 'VOLT:' + volt;
+      if(bucket.porObs && _has(bucket.porObs, vk)){
+        var vTop = _topCodes(bucket.porObs[vk], 5);
+        if(vTop) return vTop;
+      }
+    }
+
+    // Sem cor de toner (obs vazia ou texto livre como "ja foi pega" / "ja fornecida"):
+    // usa o total dos últimos 90 dias para este equipamento + peça
+    return _topCodes(bucket.total, 5);
+  }
+
+  window._codigoMaisUsadoUltimos90 = function(equipamento, peca, obs){
+    var idxInfo = _buildIndexWithVer();
+    return _lookupInMap(idxInfo.map, equipamento, peca, obs);
   };
+  // Mantém alias retrocompatível
+  window._codigoMaisUsadoUltimos120 = window._codigoMaisUsadoUltimos90;
+  window._recarregarCodigos90Dias   = function(){ return _fetchHistorico90Dias(true); };
 
   // ── Cópia + preenchimento do campo de bipe ─────────────────────────
   window._copiarCodigoSugerido = function(codigo, btn, inputId){
-    var orig = btn.innerHTML;
-    var origColor = btn.style.color;
-    var origBorder = btn.style.borderColor;
+    var targetBtn = btn;
+    if(btn && btn.classList && btn.classList.contains('cod-val')){
+      var siblingBtn = btn.parentElement && btn.parentElement.querySelector('button[data-copy-cod]');
+      if(siblingBtn) targetBtn = siblingBtn;
+    }
+    var orig = targetBtn ? targetBtn.innerHTML : '';
+    var origColor = targetBtn ? targetBtn.style.color : '';
+    var origBorder = targetBtn ? targetBtn.style.borderColor : '';
     function _ok(){
-      btn.innerHTML = '✓';
-      btn.style.color = 'var(--accent2)';
-      btn.style.borderColor = 'var(--accent2)';
+      if(!targetBtn) return;
+      targetBtn.innerHTML = '✓';
+      targetBtn.style.color = 'var(--accent2)';
+      targetBtn.style.borderColor = 'var(--accent2)';
       setTimeout(function(){
-        btn.innerHTML = orig;
-        btn.style.color = origColor;
-        btn.style.borderColor = origBorder;
+        targetBtn.innerHTML = orig;
+        targetBtn.style.color = origColor;
+        targetBtn.style.borderColor = origBorder;
       }, 1400);
     }
     function _fallback(text){
@@ -36896,47 +37301,144 @@ window._copiarSelb = function (selb, btn) {
     } else {
       _fallback(codigo); _ok();
     }
-    // Pré-preenche o campo de bipe correspondente, se existir e estiver vazio
+    // Pré-preenche o campo de bipe se estiver vazio ou contendo sugestão anterior
     if(inputId){
       var inp = document.getElementById(inputId);
-      if(inp && !inp.disabled && !inp.value){
+      if(inp && !inp.disabled && (!inp.value || inp.dataset.sugValue === inp.value)){
         inp.value = codigo;
+        inp.dataset.sugValue = codigo;
         try { inp.dispatchEvent(new Event('input', { bubbles: true })); } catch(_){}
       }
     }
   };
 
-  // ── Injeta a badge ao lado do nome da peça em cada card ────────────
-  function _injetarSugestoes(){
-    var inputs = document.querySelectorAll('input[id^="bipe-"]');
-    if(!inputs.length) return;
+  window._toggleRefCodigos90 = function(btn, solId){
+    var item = btn && btn.closest('.bolsao-item, div[style*="margin-top:6px"]');
+    if(!item) return;
+    var extra = item.querySelector('.cod-sugerido-extra');
+    if(!extra) return;
+    var isHidden = extra.style.display === 'none' || !extra.style.display;
+    extra.style.display = isHidden ? 'flex' : 'none';
+    if(solId){
+      if(isHidden) _openExtraIds.add(solId);
+      else _openExtraIds.delete(solId);
+    }
+  };
+
+  // ── Injeta a referência de códigos (90 dias) em cada item de card ──
+  function _injetarSugestoes(forceRefresh){
+    var items = document.querySelectorAll('.bolsao-item[data-sol-id]');
+    var targets = [];
+    if(items.length){
+      items.forEach(function(item){
+        var id = item.getAttribute('data-sol-id');
+        if(!id) return;
+        var inp = item.querySelector('input[id^="bipe-"]');
+        targets.push({ item: item, id: id, inputId: inp ? inp.id : '' });
+      });
+    } else {
+      var inputs = document.querySelectorAll('input[id^="bipe-"]');
+      inputs.forEach(function(inp){
+        var item = inp.closest('div[style*="margin-top:6px"]');
+        if(item) targets.push({ item: item, id: inp.id.slice(5), inputId: inp.id });
+      });
+    }
+    if(!targets.length) return;
+
+    _ensureHistorico90Dias();
+
     var src = (typeof _solicitacoesPecas !== 'undefined' && _solicitacoesPecas) ? _solicitacoesPecas : {};
-    inputs.forEach(function(inp){
-      var id  = inp.id.slice(5); // remove "bipe-"
+    var idxInfo = _buildIndexWithVer();
+
+    targets.forEach(function(t){
+      var item = t.item;
+      var id   = t.id;
+      if(!forceRefresh && item.dataset.sugCheckedVer === idxInfo.ver) return;
+      item.dataset.sugCheckedVer = idxInfo.ver;
+
+      var oldWrap = item.querySelector('.cod-sugerido-wrap');
+      if(oldWrap) oldWrap.remove();
+      var oldExtra = item.querySelector('.cod-sugerido-extra');
+      if(oldExtra) oldExtra.remove();
+
       var rec = src[id];
       if(!rec) return;
-      var item = inp.closest('div[style*="margin-top:6px"]');
-      if(!item || item.querySelector('.cod-sugerido-wrap')) return;
       var topRow = item.firstElementChild;
       if(!topRow) return;
-      var sug = window._codigoMaisUsadoUltimos120(rec.equipamento, rec.peca, rec.obs);
+
+      var equip = rec.equipamento || (rec.selb && typeof getEquipName === 'function' ? getEquipName(rec.selb) : '') || '';
+      var sug = _lookupInMap(idxInfo.map, equip, rec.peca, rec.obs);
       if(!sug) return;
-      var inputId = inp.id;
-      var safeCod = String(sug.codigo).replace(/'/g, "\\'");
-      var safeIn  = String(inputId).replace(/'/g, "\\'");
+
+      var inputId = t.inputId || '';
+      var codEsc  = _escHtml(sug.codigo);
+      var inpEsc  = _escHtml(inputId);
+      var idEsc   = _escHtml(id);
+
+      var tooltipLines = ['Referência dos últimos 90 dias (modelo + peça):'];
+      for(var k = 0; k < sug.codigos.length; k++){
+        var cItem = sug.codigos[k];
+        tooltipLines.push((k === 0 ? '★ ' : '• ') + cItem.codigo + ' — ' + cItem.ocorrencias + ' uso' + (cItem.ocorrencias > 1 ? 's' : ''));
+      }
+
+      var extrasCount = sug.codigos.length - 1;
+      var extraToggleBtn = extrasCount > 0
+        ? '<button type="button" '
+          + 'data-sol-id="' + idEsc + '" '
+          + 'onmousedown="event.stopPropagation()" '
+          + 'onclick="event.stopPropagation();window._toggleRefCodigos90(this,this.dataset.solId)" '
+          + 'title="Ver mais ' + extrasCount + ' código' + (extrasCount > 1 ? 's' : '') + ' usado' + (extrasCount > 1 ? 's' : '') + ' nos últimos 90 dias" '
+          + 'style="background:rgba(0,229,255,.1);border:1px solid rgba(0,229,255,.35);border-radius:4px;color:#7dd3fc;cursor:pointer;font-size:9px;font-weight:800;padding:1px 4px;line-height:1">+' + extrasCount + '</button>'
+        : '';
+
       var wrap = document.createElement('span');
       wrap.className = 'cod-sugerido-wrap';
       wrap.style.cssText = 'display:inline-flex;align-items:center;gap:4px;margin-left:6px;background:rgba(0,229,255,.12);border:1px solid rgba(0,229,255,.4);border-radius:6px;padding:2px 6px;font-family:var(--mono);font-size:10px;font-weight:700;color:#00e5ff;line-height:1';
-      wrap.title = 'Código mais usado nos últimos 120 dias para este modelo + peça (' + sug.ocorrencias + ' uso' + (sug.ocorrencias > 1 ? 's' : '') + ')';
+      wrap.title = tooltipLines.join('\n');
       wrap.innerHTML =
           '<span style="opacity:.8;font-size:9px">★</span>'
-        + '<span class="cod-val">' + sug.codigo + '</span>'
-        + '<button type="button" '
+        + '<span class="cod-val" data-cod="' + codEsc + '" data-inp="' + inpEsc + '" '
         +   'onmousedown="event.stopPropagation()" '
-        +   'onclick="event.stopPropagation();window._copiarCodigoSugerido(\'' + safeCod + '\',this,\'' + safeIn + '\')" '
+        +   'onclick="event.stopPropagation();window._copiarCodigoSugerido(this.dataset.cod,this,this.dataset.inp)" '
+        +   'style="cursor:pointer">' + codEsc + '</span>'
+        + '<span style="opacity:.7;font-size:9px;font-weight:600">' + sug.ocorrencias + 'x</span>'
+        + '<button type="button" data-copy-cod="1" data-cod="' + codEsc + '" data-inp="' + inpEsc + '" '
+        +   'onmousedown="event.stopPropagation()" '
+        +   'onclick="event.stopPropagation();window._copiarCodigoSugerido(this.dataset.cod,this,this.dataset.inp)" '
         +   'title="Copiar código e preencher bipe" '
-        +   'style="background:rgba(0,229,255,.15);border:1px solid rgba(0,229,255,.4);border-radius:4px;color:#00e5ff;cursor:pointer;font-size:10px;font-weight:700;padding:1px 5px;line-height:1;margin-left:2px">⎘</button>';
+        +   'style="background:rgba(0,229,255,.15);border:1px solid rgba(0,229,255,.4);border-radius:4px;color:#00e5ff;cursor:pointer;font-size:10px;font-weight:700;padding:1px 5px;line-height:1;margin-left:1px">⎘</button>'
+        + extraToggleBtn;
       topRow.appendChild(wrap);
+
+      if(extrasCount > 0){
+        var extraRow = document.createElement('div');
+        extraRow.className = 'cod-sugerido-extra';
+        var isOpen = _openExtraIds.has(id);
+        extraRow.style.cssText = 'display:' + (isOpen ? 'flex' : 'none') + ';flex-wrap:wrap;align-items:center;gap:4px;margin-top:5px;padding-top:4px;border-top:1px dashed rgba(0,229,255,.22)';
+        extraRow.setAttribute('onmousedown', 'event.stopPropagation()');
+        var pills = ['<span style="font-size:9.5px;color:#94a3b8;font-weight:700">Ref. 90d:</span>'];
+        for(var m = 1; m < sug.codigos.length; m++){
+          var alt = sug.codigos[m];
+          var altEsc = _escHtml(alt.codigo);
+          pills.push(
+            '<span style="display:inline-flex;align-items:center;gap:3px;background:rgba(0,229,255,.07);border:1px solid rgba(0,229,255,.28);border-radius:5px;padding:2px 5px;font-family:var(--mono);font-size:9.5px;font-weight:700;color:#7dd3fc;line-height:1" '
+            + 'title="Usado ' + alt.ocorrencias + 'x nos últimos 90 dias">'
+              + '<span class="cod-val" data-cod="' + altEsc + '" data-inp="' + inpEsc + '" '
+              +   'onmousedown="event.stopPropagation()" '
+              +   'onclick="event.stopPropagation();window._copiarCodigoSugerido(this.dataset.cod,this,this.dataset.inp)" '
+              +   'style="cursor:pointer">' + altEsc + '</span>'
+              + '<span style="opacity:.7;font-size:8.5px">' + alt.ocorrencias + 'x</span>'
+              + '<button type="button" data-copy-cod="1" data-cod="' + altEsc + '" data-inp="' + inpEsc + '" '
+              +   'onmousedown="event.stopPropagation()" '
+              +   'onclick="event.stopPropagation();window._copiarCodigoSugerido(this.dataset.cod,this,this.dataset.inp)" '
+              +   'title="Copiar código e preencher bipe" '
+              +   'style="background:rgba(0,229,255,.12);border:1px solid rgba(0,229,255,.32);border-radius:3px;color:#7dd3fc;cursor:pointer;font-size:9px;font-weight:700;padding:1px 4px;line-height:1">⎘</button>'
+            + '</span>'
+          );
+        }
+        extraRow.innerHTML = pills.join('');
+        topRow.insertAdjacentElement('afterend', extraRow);
+      }
     });
   }
 
@@ -36945,17 +37447,17 @@ window._copiarSelb = function (selb, btn) {
     var _orig = window._renderSolicitacoesPanel;
     window._renderSolicitacoesPanel = function(){
       var r = _orig.apply(this, arguments);
-      requestAnimationFrame(_injetarSugestoes);
+      requestAnimationFrame(function(){ _injetarSugestoes(false); });
       return r;
     };
   }
 
   // Reaplica periodicamente (cobre inserções tardias / reconexão Supabase)
-  setInterval(function(){ if(!document.hidden) _injetarSugestoes(); }, 1800); // AUDIT: guard hidden para poupar CPU
+  setInterval(function(){ if(!document.hidden) _injetarSugestoes(false); }, 1800); // AUDIT: guard hidden para poupar CPU
   if(document.readyState === 'loading'){
-    document.addEventListener('DOMContentLoaded', _injetarSugestoes);
+    document.addEventListener('DOMContentLoaded', function(){ _injetarSugestoes(false); });
   } else {
-    setTimeout(_injetarSugestoes, 600);
+    setTimeout(function(){ _injetarSugestoes(false); }, 600);
   }
 })();
 
