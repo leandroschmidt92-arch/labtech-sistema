@@ -7586,18 +7586,12 @@ async function startSolicitacoesPecasListener(){
   // Carrega dados iniciais do Supabase
   async function _reloadSolicitacoes(){
     let q = _supa.from('solicitacoes_pecas').select('*').order('ts', { ascending: false }).limit(200); // OTIMIZAÇÃO LOG QUERY: limite para evitar varredura completa da tabela
-    let qPend = _supa.from('solicitacoes_pecas').select('*').eq('lida', false).order('ts', { ascending: false }).limit(500);
     if(currentUser && !currentUser.isAdmin) {
       q = q.eq('uid', currentUser.id);
-      qPend = qPend.eq('uid', currentUser.id);
     }
-    const [resRecent, resPend] = await Promise.all([
-      q,
-      Promise.resolve(qPend).catch(() => ({ data: [] }))
-    ]);
+    const { data } = await q;
     const novo = {};
-    ((resPend && resPend.data) || []).forEach(r => { novo[r.id] = r.raw || r; });
-    ((resRecent && resRecent.data) || []).forEach(r => { novo[r.id] = r.raw || r; });
+    (data || []).forEach(r => { novo[r.id] = r.raw || r; });
     if(currentUser && currentUser.isAdmin && _pecasIdsConhecidos !== null){
       const idsNovos = Object.keys(novo).filter(id => !_pecasIdsConhecidos.has(id));
       if(idsNovos.length > 0){
