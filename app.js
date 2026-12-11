@@ -21802,27 +21802,17 @@ function qualAutoFillSelb(){
 const QUAL_GOOGLE_DRIVE_WEBHOOK = 'https://script.google.com/macros/s/AKfycbygSggZ8ocDnEKvXswjdt6YUvFPZiVIFqA4S2eTxHKEGYol3AeJEpFPtDTl3ReNIAZQ/exec';
 window._qualFotosSelecionadas = []; // [{ nome, base64, mimeType, previewUrl }]
 
-const QUAL_FOTO_MAX_DIM = 1920;
-const QUAL_FOTO_QUALIDADE = 0.82;      // WebP 0.82 (~250-350 KB em 1920px, alta nitidez)
-const QUAL_FOTO_QUALIDADE_JPEG = 0.84; // Fallback automático para iOS Safari (não codifica WebP no canvas)
+const QUAL_FOTO_MAX_DIM = 1600;
+const QUAL_FOTO_QUALIDADE = 0.82;      // JPEG 0.82 (~180-300 KB em até 1600px, codificação rápida off-thread)
 const QUAL_FOTO_MAX_B64_CHARS = 16 * 1024 * 1024;
-const QUAL_FOTO_THUMB_DIM = 240;
-
-const _QUAL_SUPORTA_WEBP = (function() {
-  try {
-    const c = document.createElement('canvas');
-    c.width = 2; c.height = 2;
-    return c.toDataURL('image/webp', 0.82).indexOf('data:image/webp') === 0;
-  } catch (e) {
-    return false;
-  }
-})();
+const QUAL_FOTO_THUMB_DIM = 160;
 
 /**
- * Gera uma miniatura leve (~15KB) apenas para a barra de preview no celular,
+ * Gera uma miniatura leve (~4KB) apenas para a barra de preview no celular,
  * evitando duplicar imagens grandes na memória do DOM.
  */
 function _qualCriarThumbDeFonte(fonte, srcW, srcH) {
+  let tc = null;
   try {
     if (!srcW || !srcH) return '';
     let tw = srcW;
@@ -21836,24 +21826,38 @@ function _qualCriarThumbDeFonte(fonte, srcW, srcH) {
         th = QUAL_FOTO_THUMB_DIM;
       }
     }
-    const tc = document.createElement('canvas');
+    tc = document.createElement('canvas');
     tc.width = tw;
     tc.height = th;
-    const tctx = tc.getContext('2d');
+    const tctx = tc.getContext('2d', { alpha: false });
     tctx.imageSmoothingEnabled = true;
-    tctx.imageSmoothingQuality = 'high';
+    tctx.imageSmoothingQuality = 'medium';
     tctx.drawImage(fonte, 0, 0, tw, th);
-    return tc.toDataURL('image/jpeg', 0.72);
+    return tc.toDataURL('image/jpeg', 0.65);
   } catch (e) {
     return '';
+  } finally {
+    if (tc) { tc.width = 0; tc.height = 0; }
   }
 }
 
+function _qualCanvasParaBlob(canvas, mime, qualidade) {
+  return new Promise(resolve => {
+    if (typeof canvas.toBlob === 'function') {
+      try {
+        canvas.toBlob(blob => resolve(blob || null), mime, qualidade);
+        return;
+      } catch (e) {}
+    }
+    resolve(null);
+  });
+}
+
 /**
- * Redimensiona proporcionalmente para até 1920px (com supersampling de alta qualidade)
- * e codifica em WebP 0.82 (ou JPEG 0.84 no iOS Safari, onde canvas não codifica WebP).
+ * Redimensiona proporcionalmente para até 1600px e codifica em JPEG de forma
+ * assíncrona (canvas.toBlob fora da main thread), evitando travar celulares Android.
  */
-function _qualCodificarCanvasImagem(fonte, srcW, srcH, maxDim, qualidade) {
+async function _qualCodificarCanvasImagem(fonte, srcW, srcH, maxDim, qualidade) {
   maxDim = maxDim || QUAL_FOTO_MAX_DIM;
   let w = srcW;
   let h = srcH;
@@ -21869,39 +21873,48 @@ function _qualCodificarCanvasImagem(fonte, srcW, srcH, maxDim, qualidade) {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(fonte, 0, 0, w, h);
+  try {
+    const ctx = canvas.getContext('2d', { alpha: false });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'medium';
+    ctx.drawImage(fonte, 0, 0, w, h);
 
-  let finalMime = _QUAL_SUPORTA_WEBP ? 'image/webp' : 'image/jpeg';
-  let qAtual = qualidade || (_QUAL_SUPORTA_WEBP ? QUAL_FOTO_QUALIDADE : QUAL_FOTO_QUALIDADE_JPEG);
-  let dataUrl = canvas.toDataURL(finalMime, qAtual);
+    // Gera a miniatura enquanto o canvas está preenchido
+    const thumbUrl = _qualCriarThumbDeFonte(canvas, w, h);
 
-  // Proteção extra: se o navegador devolver PNG ao pedir WebP (ex.: WebKit/iOS), cai para JPEG
-  if (finalMime === 'image/webp' && dataUrl.indexOf('data:image/webp') !== 0) {
-    finalMime = 'image/jpeg';
-    qAtual = qualidade || QUAL_FOTO_QUALIDADE_JPEG;
-    dataUrl = canvas.toDataURL(finalMime, qAtual);
+    const finalMime = 'image/jpeg';
+    let qAtual = qualidade || QUAL_FOTO_QUALIDADE;
+
+    const codificar = async (q) => {
+      const blob = await _qualCanvasParaBlob(canvas, finalMime, q);
+      if (blob && blob.size > 0) {
+        const dataUrl = await _qualLerBlobComoDataUrl(blob);
+        return { dataUrl, b64: dataUrl.split(',')[1] || '' };
+      }
+      const dataUrl = canvas.toDataURL(finalMime, q);
+      return { dataUrl, b64: dataUrl.split(',')[1] || '' };
+    };
+
+    let res = await codificar(qAtual);
+    const passos = [0.74, 0.66];
+    for (let i = 0; i < passos.length && res.b64.length > QUAL_FOTO_MAX_B64_CHARS; i++) {
+      if (passos[i] >= qAtual) continue;
+      qAtual = passos[i];
+      res = await codificar(qAtual);
+    }
+
+    return {
+      base64: res.b64,
+      mimeType: finalMime,
+      previewUrl: thumbUrl || res.dataUrl,
+      width: w,
+      height: h
+    };
+  } finally {
+    // Libera imediatamente a textura/memória do canvas no navegador mobile
+    canvas.width = 0;
+    canvas.height = 0;
   }
-
-  let b64 = dataUrl.split(',')[1] || '';
-  const passos = [0.78, 0.72];
-  for (let i = 0; i < passos.length && b64.length > QUAL_FOTO_MAX_B64_CHARS; i++) {
-    if (passos[i] >= qAtual) continue;
-    qAtual = passos[i];
-    dataUrl = canvas.toDataURL(finalMime, qAtual);
-    b64 = dataUrl.split(',')[1] || '';
-  }
-
-  const thumbUrl = _qualCriarThumbDeFonte(canvas, w, h) || dataUrl;
-  return {
-    base64: b64,
-    mimeType: finalMime,
-    previewUrl: thumbUrl,
-    width: w,
-    height: h
-  };
 }
 
 function _qualLerBlobComoDataUrl(blob) {
@@ -21940,10 +21953,24 @@ function _qualCarregarImagemDeBlob(blob, fallbackDataUrl) {
   });
 }
 
-// Prepara foto em 1920px · WebP 0.82 (alta nitidez e ~300 KB; fallback JPEG 0.84 no iOS Safari)
+// Prepara foto em até 1600px · JPEG 0.82 (rápido e leve no celular, com decodificação off-thread)
 async function _qualComprimirImagem(file, maxDim, qualidade) {
   if (!file || (file.type && !file.type.startsWith('image/'))) {
     throw new Error('Arquivo não é uma imagem');
+  }
+
+  if (typeof createImageBitmap === 'function') {
+    let bmp = null;
+    try {
+      bmp = await createImageBitmap(file);
+      return await _qualCodificarCanvasImagem(bmp, bmp.width, bmp.height, maxDim, qualidade);
+    } catch (eBmp) {
+      // Fallback para <img> caso o navegador não decodifique este formato via ImageBitmap
+    } finally {
+      if (bmp && typeof bmp.close === 'function') {
+        try { bmp.close(); } catch (e) {}
+      }
+    }
   }
 
   let img;
@@ -21953,7 +21980,7 @@ async function _qualComprimirImagem(file, maxDim, qualidade) {
     const dataUrl = await _qualLerBlobComoDataUrl(file);
     img = await _qualCarregarImagemDeBlob(file, dataUrl);
   }
-  return _qualCodificarCanvasImagem(img, img.naturalWidth || img.width, img.naturalHeight || img.height, maxDim, qualidade);
+  return await _qualCodificarCanvasImagem(img, img.naturalWidth || img.width, img.naturalHeight || img.height, maxDim, qualidade);
 }
 
 // Abre o lightbox com a foto pendente em resolução original (sem embutir MB no HTML)
@@ -21982,6 +22009,9 @@ window.qualOnFotosSelecionadas = async function(event) {
 
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
+    if (statusEl && files.length > 1) {
+      statusEl.innerHTML = "⏳ Preparando foto " + (i + 1) + " de " + files.length + "...";
+    }
     try {
       const comp = await _qualComprimirImagem(f);
       window._qualFotosSelecionadas.push({
@@ -21993,6 +22023,7 @@ window.qualOnFotosSelecionadas = async function(event) {
     } catch(err) {
       console.warn("[Qualidade] Erro ao preparar imagem:", err);
     }
+    if (i + 1 < files.length) await new Promise(r => setTimeout(r, 0));
   }
 
   event.target.value = "";
@@ -22513,6 +22544,8 @@ async function _qualProcessarOutboxRegImpl(regId) {
 // Retoma TODOS os envios pendentes (abertura da página, internet voltou, timer de 60s)
 window._qualRetomarOutbox = async function(motivo) {
   try {
+    // Não compete por CPU/IndexedDB enquanto a câmera contínua está aberta no celular
+    if (motivo === 'timer' && window._qualCamCont && window._qualCamCont.stream) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (typeof _supaAuthed !== 'function') return;
     const all = await _qualOutboxAll();
@@ -22618,98 +22651,122 @@ window._qualIniciarUploadEmSegundoPlano = async function(regId, selb, dataStr, f
 // Aqui a câmera fica aberta: cada toque no botão redondo já adiciona a foto.
 // target: 'anexo' (modal Anexar Fotos) | 'registro' (formulário de liberação)
 // ════════════════════════════════════════════════════════════════
-window._qualCamCont = { stream: null, target: null, fotos: 0, imageCapture: null, photoCaps: null, capturando: false };
+window._qualCamCont = { stream: null, target: null, fotos: 0, capturando: false, abrindo: false, capturaPromise: null };
+
+// Oculta camadas pesadas atrás da câmera fullscreen (backdrop-filter, animações, tabelas)
+// mantendo posição de rolagem, para eliminar travamentos de GPU em celulares Android.
+function _qualCamIsolarFundo(ocultar) {
+  const ids = ['layer-app', 'modal-qual-anexar-fotos'];
+  ids.forEach(function(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (ocultar) {
+      if (el.dataset.camPrevVis === undefined) el.dataset.camPrevVis = el.style.visibility || '';
+      el.style.visibility = 'hidden';
+    } else if (el.dataset.camPrevVis !== undefined) {
+      el.style.visibility = el.dataset.camPrevVis;
+      delete el.dataset.camPrevVis;
+    }
+  });
+}
+
+if (!window._qualCamPagehideRegistrado) {
+  window._qualCamPagehideRegistrado = true;
+  window.addEventListener('pagehide', function() {
+    if (window._qualCamCont && window._qualCamCont.stream) {
+      window.qualFecharCameraContinua(false);
+    }
+  });
+}
 
 window.qualAbrirCameraContinua = async function(target) {
   const st = window._qualCamCont;
-  st.target = target === 'registro' ? 'registro' : 'anexo';
-  st.fotos = 0;
-  st.imageCapture = null;
-  st.photoCaps = null;
-  st.capturando = false;
+  if (st.abrindo) return;
+  st.abrindo = true;
 
-  const fallbackNativo = function() {
-    const id = st.target === 'registro' ? 'qual-reg-fotos-camera' : 'qual-anexo-input-camera';
-    const inp = document.getElementById(id);
-    if (inp) inp.click();
-  };
-
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return fallbackNativo();
-
-  // Pede a maior resolução suportada pelo sensor do celular (4K / 12MP+), com fallback automático
-  const tentativas = [
-    { facingMode: { ideal: 'environment' }, width: { ideal: 4096 }, height: { ideal: 3072 } },
-    { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-    { facingMode: { ideal: 'environment' } }
-  ];
-  st.stream = null;
-  let ultimoErroCam = null;
-  for (let i = 0; i < tentativas.length; i++) {
-    try {
-      st.stream = await navigator.mediaDevices.getUserMedia({ video: tentativas[i], audio: false });
-      break;
-    } catch (e) {
-      ultimoErroCam = e;
-    }
-  }
-  if (!st.stream) {
-    console.warn('[Qualidade] Câmera contínua indisponível, usando câmera padrão:', ultimoErroCam);
-    return fallbackNativo();
-  }
-
-  // Configura foco/exposição contínuos e captura nativa de foto (resolução máxima real do sensor)
   try {
-    const track = st.stream.getVideoTracks()[0];
-    if (track) {
-      if (typeof track.getCapabilities === 'function' && typeof track.applyConstraints === 'function') {
-        const caps = track.getCapabilities();
-        const adv = [];
-        if (caps.focusMode && caps.focusMode.indexOf('continuous') !== -1) adv.push({ focusMode: 'continuous' });
-        if (caps.exposureMode && caps.exposureMode.indexOf('continuous') !== -1) adv.push({ exposureMode: 'continuous' });
-        if (caps.whiteBalanceMode && caps.whiteBalanceMode.indexOf('continuous') !== -1) adv.push({ whiteBalanceMode: 'continuous' });
-        if (adv.length) track.applyConstraints({ advanced: adv }).catch(function() {});
-      }
-      if (typeof window.ImageCapture === 'function') {
-        st.imageCapture = new window.ImageCapture(track);
-        if (typeof st.imageCapture.getPhotoCapabilities === 'function') {
-          st.imageCapture.getPhotoCapabilities()
-            .then(function(pc) { st.photoCaps = pc || null; })
-            .catch(function() { st.photoCaps = null; });
-        }
+    // Se já houver algum stream antigo aberto, libera antes de abrir outro
+    if (st.stream) {
+      try { st.stream.getTracks().forEach(function(t) { t.stop(); }); } catch (e) {}
+      st.stream = null;
+    }
+
+    st.target = target === 'registro' ? 'registro' : 'anexo';
+    st.fotos = 0;
+    st.capturando = false;
+    st.capturaPromise = null;
+
+    const fallbackNativo = function() {
+      const id = st.target === 'registro' ? 'qual-reg-fotos-camera' : 'qual-anexo-input-camera';
+      const inp = document.getElementById(id);
+      if (inp) inp.click();
+    };
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return fallbackNativo();
+
+    // Stream leve em Full HD (máx. 1920px em qualquer orientação, 24-30fps) com fallback para HD.
+    // Evita stream 4K/12MP que satura a memória/GPU de celulares intermediários (ex.: Galaxy A25).
+    const tentativas = [
+      {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1920, max: 1920 },
+        height: { ideal: 1080, max: 1920 },
+        frameRate: { ideal: 24, max: 30 }
+      },
+      {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1280, max: 1920 },
+        height: { ideal: 720, max: 1920 },
+        frameRate: { ideal: 24, max: 30 }
+      },
+      { facingMode: { ideal: 'environment' } }
+    ];
+    let ultimoErroCam = null;
+    for (let i = 0; i < tentativas.length; i++) {
+      try {
+        st.stream = await navigator.mediaDevices.getUserMedia({ video: tentativas[i], audio: false });
+        break;
+      } catch (e) {
+        ultimoErroCam = e;
       }
     }
-  } catch (e) {
-    console.warn('[Qualidade] Recursos avançados de câmera não suportados:', e);
-  }
+    if (!st.stream) {
+      console.warn('[Qualidade] Câmera contínua indisponível, usando câmera padrão:', ultimoErroCam);
+      return fallbackNativo();
+    }
 
-  let ov = document.getElementById('qual-cam-cont');
-  if (ov) ov.remove();
-  ov = document.createElement('div');
-  ov.id = 'qual-cam-cont';
-  ov.style.cssText = 'position:fixed;inset:0;z-index:2000001;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:space-between;touch-action:manipulation';
-  ov.innerHTML =
-    '<div style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:rgba(0,0,0,0.6);color:#fff;font-size:14px;font-weight:700">' +
-      '<span id="qual-cam-cont-tit">📷 Tire quantas fotos precisar</span>' +
-      '<span id="qual-cam-cont-cnt" style="background:#10b981;border-radius:12px;padding:3px 12px;font-size:13px">0 foto(s)</span>' +
-    '</div>' +
-    '<div style="position:relative;flex:1;width:100%;min-height:0;display:flex;align-items:center;justify-content:center">' +
-      '<video id="qual-cam-cont-video" autoplay playsinline muted style="max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;background:#000"></video>' +
-      '<div id="qual-cam-cont-flash" style="position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s"></div>' +
-    '</div>' +
-    '<div id="qual-cam-cont-thumbs" style="width:100%;display:flex;gap:6px;overflow-x:auto;padding:8px 12px;background:rgba(0,0,0,0.6);min-height:56px"></div>' +
-    '<div style="width:100%;display:flex;align-items:center;justify-content:space-around;gap:8px;padding:14px 12px calc(16px + env(safe-area-inset-bottom));background:rgba(0,0,0,0.75)">' +
-      '<button type="button" id="qual-cam-cont-desfazer" onclick="qualCameraContinuaDesfazer()" style="background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.3);color:#fff;border-radius:10px;padding:10px 12px;font-size:13px;font-weight:700;cursor:pointer">↩ Desfazer</button>' +
-      '<button type="button" id="qual-cam-cont-shutter" onclick="qualCameraContinuaCapturar()" aria-label="Tirar foto" style="width:74px;height:74px;border-radius:50%;background:#fff;border:5px solid #10b981;cursor:pointer;box-shadow:0 0 0 3px rgba(255,255,255,0.35)"></button>' +
-      '<div style="display:flex;flex-direction:column;gap:6px">' +
-        '<button type="button" onclick="qualFecharCameraContinua(false)" style="background:#10b981;border:none;color:#fff;border-radius:10px;padding:9px 12px;font-size:13px;font-weight:800;cursor:pointer">✓ Concluir</button>' +
-        (st.target === 'anexo' ? '<button type="button" onclick="qualFecharCameraContinua(true)" style="background:#2563eb;border:none;color:#fff;border-radius:10px;padding:9px 12px;font-size:13px;font-weight:800;cursor:pointer">📤 Enviar agora</button>' : '') +
+    let ov = document.getElementById('qual-cam-cont');
+    if (ov) ov.remove();
+    ov = document.createElement('div');
+    ov.id = 'qual-cam-cont';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2000001;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:space-between;touch-action:manipulation;contain:layout paint';
+    ov.innerHTML =
+      '<div style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:rgba(0,0,0,0.65);color:#fff;font-size:14px;font-weight:700">' +
+        '<span id="qual-cam-cont-tit">📷 Tire quantas fotos precisar</span>' +
+        '<span id="qual-cam-cont-cnt" style="background:#10b981;border-radius:12px;padding:3px 12px;font-size:13px">0 foto(s)</span>' +
       '</div>' +
-    '</div>';
-  document.body.appendChild(ov);
+      '<div style="position:relative;flex:1;width:100%;min-height:0;display:flex;align-items:center;justify-content:center">' +
+        '<video id="qual-cam-cont-video" autoplay playsinline muted disablepictureinpicture style="max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;background:#000;transform:translateZ(0)"></video>' +
+        '<div id="qual-cam-cont-flash" style="position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .12s"></div>' +
+      '</div>' +
+      '<div id="qual-cam-cont-thumbs" style="width:100%;display:flex;gap:6px;overflow-x:auto;padding:8px 12px;background:rgba(0,0,0,0.65);min-height:56px"></div>' +
+      '<div style="width:100%;display:flex;align-items:center;justify-content:space-around;gap:8px;padding:14px 12px calc(16px + env(safe-area-inset-bottom));background:rgba(0,0,0,0.8)">' +
+        '<button type="button" id="qual-cam-cont-desfazer" onclick="qualCameraContinuaDesfazer()" style="background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.3);color:#fff;border-radius:10px;padding:10px 12px;font-size:13px;font-weight:700;cursor:pointer">↩ Desfazer</button>' +
+        '<button type="button" id="qual-cam-cont-shutter" onclick="qualCameraContinuaCapturar()" aria-label="Tirar foto" style="width:74px;height:74px;border-radius:50%;background:#fff;border:5px solid #10b981;cursor:pointer;box-shadow:0 0 0 3px rgba(255,255,255,0.35);transition:transform .08s,opacity .08s"></button>' +
+        '<div style="display:flex;flex-direction:column;gap:6px">' +
+          '<button type="button" onclick="qualFecharCameraContinua(false)" style="background:#10b981;border:none;color:#fff;border-radius:10px;padding:9px 12px;font-size:13px;font-weight:800;cursor:pointer">✓ Concluir</button>' +
+          (st.target === 'anexo' ? '<button type="button" onclick="qualFecharCameraContinua(true)" style="background:#2563eb;border:none;color:#fff;border-radius:10px;padding:9px 12px;font-size:13px;font-weight:800;cursor:pointer">📤 Enviar agora</button>' : '') +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(ov);
+    _qualCamIsolarFundo(true);
 
-  const video = document.getElementById('qual-cam-cont-video');
-  video.srcObject = st.stream;
-  try { await video.play(); } catch (e) {}
+    const video = document.getElementById('qual-cam-cont-video');
+    video.srcObject = st.stream;
+    try { await video.play(); } catch (e) {}
+  } finally {
+    st.abrindo = false;
+  }
 };
 
 window.qualCameraContinuaCapturar = async function() {
@@ -22719,98 +22776,105 @@ window.qualCameraContinuaCapturar = async function() {
 
   st.capturando = true;
   const shutter = document.getElementById('qual-cam-cont-shutter');
-  if (shutter) shutter.style.opacity = '0.6';
+  if (shutter) {
+    shutter.style.opacity = '0.65';
+    shutter.style.transform = 'scale(0.92)';
+  }
 
-  // feedback visual + vibração curta imediata
+  // Feedback visual + vibração curta imediata
   const fl = document.getElementById('qual-cam-cont-flash');
-  if (fl) { fl.style.opacity = '0.85'; setTimeout(function() { fl.style.opacity = '0'; }, 90); }
-  try { if (navigator.vibrate) navigator.vibrate(30); } catch (e) {}
+  if (fl) { fl.style.opacity = '0.75'; setTimeout(function() { fl.style.opacity = '0'; }, 80); }
+  try { if (navigator.vibrate) navigator.vibrate(25); } catch (e) {}
 
-  try {
-    let comp = null;
+  const tarefa = (async function() {
+    try {
+      // Captura direta do frame Full HD do vídeo (instantânea, sem pausar o Camera2 HAL com takePhoto 12MP/50MP)
+      const comp = await _qualCodificarCanvasImagem(video, video.videoWidth, video.videoHeight);
 
-    // Prioridade 1: captura nativa de fotografia em resolução máxima do sensor (ImageCapture.takePhoto)
-    if (st.imageCapture && typeof st.imageCapture.takePhoto === 'function') {
-      try {
-        const photoSettings = {};
-        if (st.photoCaps) {
-          if (st.photoCaps.imageWidth && st.photoCaps.imageWidth.max) {
-            photoSettings.imageWidth = st.photoCaps.imageWidth.max;
-          }
-          if (st.photoCaps.imageHeight && st.photoCaps.imageHeight.max) {
-            photoSettings.imageHeight = st.photoCaps.imageHeight.max;
-          }
-        }
-        const blob = Object.keys(photoSettings).length
-          ? await st.imageCapture.takePhoto(photoSettings)
-          : await st.imageCapture.takePhoto();
-        if (blob && blob.size > 0) {
-          comp = await _qualComprimirImagem(blob);
-        }
-      } catch (ePhoto) {
-        console.warn('[Qualidade] takePhoto falhou, usando frame em alta resolução:', ePhoto);
+      const item = {
+        nome: 'foto_' + Date.now() + '_' + (st.fotos + 1),
+        base64: comp.base64,
+        mimeType: comp.mimeType,
+        previewUrl: comp.previewUrl
+      };
+      if (st.target === 'registro') {
+        window._qualFotosSelecionadas.push(item);
+      } else {
+        window._qualNovasFotosAnexo = window._qualNovasFotosAnexo || [];
+        window._qualNovasFotosAnexo.push(item);
+      }
+      st.fotos++;
+      _qualCameraContinuaAtualizar('add', item.previewUrl);
+    } catch (err) {
+      console.warn('[Qualidade] Erro ao capturar foto:', err);
+    } finally {
+      st.capturando = false;
+      st.capturaPromise = null;
+      if (shutter) {
+        shutter.style.opacity = '1';
+        shutter.style.transform = 'scale(1)';
       }
     }
+  })();
 
-    // Prioridade 2 (iOS Safari / fallback): frame do vídeo na resolução máxima suportada → 1920px WebP 0.82 (ou JPEG 0.84 no Safari)
-    if (!comp) {
-      comp = _qualCodificarCanvasImagem(video, video.videoWidth, video.videoHeight);
-    }
-
-    const item = {
-      nome: 'foto_' + Date.now() + '_' + (st.fotos + 1),
-      base64: comp.base64,
-      mimeType: comp.mimeType,
-      previewUrl: comp.previewUrl
-    };
-    if (st.target === 'registro') {
-      window._qualFotosSelecionadas.push(item);
-    } else {
-      window._qualNovasFotosAnexo = window._qualNovasFotosAnexo || [];
-      window._qualNovasFotosAnexo.push(item);
-    }
-    st.fotos++;
-    _qualCameraContinuaAtualizar();
-  } catch (err) {
-    console.warn('[Qualidade] Erro ao capturar foto:', err);
-  } finally {
-    st.capturando = false;
-    if (shutter) shutter.style.opacity = '1';
-  }
+  st.capturaPromise = tarefa;
+  return tarefa;
 };
 
 window.qualCameraContinuaDesfazer = function() {
   const st = window._qualCamCont;
-  if (!st.fotos) return;
+  if (!st.fotos || st.capturando) return;
   const arr = st.target === 'registro' ? window._qualFotosSelecionadas : window._qualNovasFotosAnexo;
   if (arr && arr.length) { arr.pop(); st.fotos--; }
-  _qualCameraContinuaAtualizar();
+  _qualCameraContinuaAtualizar('pop');
 };
 
-function _qualCameraContinuaAtualizar() {
+function _qualCameraContinuaAtualizar(acao, previewUrl) {
   const st = window._qualCamCont;
-  const arr = (st.target === 'registro' ? window._qualFotosSelecionadas : window._qualNovasFotosAnexo) || [];
   const cnt = document.getElementById('qual-cam-cont-cnt');
   if (cnt) cnt.textContent = st.fotos + ' foto(s)';
   const box = document.getElementById('qual-cam-cont-thumbs');
-  if (box) {
-    const ult = arr.slice(-st.fotos);
-    box.innerHTML = ult.map(function(f) {
-      return '<img src="' + f.previewUrl + '" style="height:44px;width:44px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,0.4);flex:0 0 auto">';
-    }).join('');
+  if (!box) return;
+  if (acao === 'add' && previewUrl) {
+    const img = document.createElement('img');
+    img.src = previewUrl;
+    img.decoding = 'async';
+    img.style.cssText = 'height:44px;width:44px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,0.4);flex:0 0 auto';
+    box.appendChild(img);
     box.scrollLeft = box.scrollWidth;
+    return;
   }
+  if (acao === 'pop') {
+    if (box.lastElementChild) box.lastElementChild.remove();
+    return;
+  }
+  const arr = (st.target === 'registro' ? window._qualFotosSelecionadas : window._qualNovasFotosAnexo) || [];
+  const ult = st.fotos > 0 ? arr.slice(-st.fotos) : [];
+  box.innerHTML = ult.map(function(f) {
+    return '<img src="' + f.previewUrl + '" decoding="async" style="height:44px;width:44px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,0.4);flex:0 0 auto">';
+  }).join('');
+  box.scrollLeft = box.scrollWidth;
 }
 
-window.qualFecharCameraContinua = function(enviar) {
+window.qualFecharCameraContinua = async function(enviar) {
   const st = window._qualCamCont;
+  // Se o usuário tocou em Concluir/Enviar logo após o disparo, aguarda a codificação da última foto concluir
+  if (st.capturaPromise) {
+    try { await st.capturaPromise; } catch (e) {}
+  }
+  const video = document.getElementById('qual-cam-cont-video');
+  if (video) {
+    try { video.pause(); } catch (e) {}
+    try { video.srcObject = null; } catch (e) {}
+  }
   try { if (st.stream) st.stream.getTracks().forEach(function(t) { t.stop(); }); } catch (e) {}
   st.stream = null;
-  st.imageCapture = null;
-  st.photoCaps = null;
   st.capturando = false;
+  st.abrindo = false;
+  st.capturaPromise = null;
   const ov = document.getElementById('qual-cam-cont');
   if (ov) ov.remove();
+  _qualCamIsolarFundo(false);
   const fotos = st.fotos;
   st.fotos = 0;
   if (st.target === 'registro') {
@@ -22862,6 +22926,11 @@ if (!window._qualEscListenerRegistrado) {
   window._qualEscListenerRegistrado = true;
   document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') {
+      const cam = document.getElementById('qual-cam-cont');
+      if (cam) {
+        qualFecharCameraContinua(false);
+        return;
+      }
       const qr = document.getElementById('modal-qual-qr-fotos-scanner');
       if (qr && qr.style.display === 'flex') {
         qualFecharScannerQrFotos();
@@ -23009,7 +23078,7 @@ window.qualAbrirModalAnexarFotos = async function(regIdOrSelb, opts) {
         if (typeof qualAbrirCameraContinua === 'function') qualAbrirCameraContinua('anexo');
         else { const camInp = document.getElementById('qual-anexo-input-camera'); if (camInp) camInp.click(); }
       } catch (e) {}
-    }, 80);
+    }, 200);
   }
 };
 
@@ -23036,6 +23105,9 @@ window.qualOnFotosAnexoSelecionadas = async function(event) {
 
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
+    if (statusEl && files.length > 1) {
+      statusEl.textContent = '⏳ Preparando foto ' + (i + 1) + ' de ' + files.length + '...';
+    }
     try {
       const comp = await _qualComprimirImagem(f);
       window._qualNovasFotosAnexo.push({
@@ -23047,6 +23119,7 @@ window.qualOnFotosAnexoSelecionadas = async function(event) {
     } catch(err) {
       console.warn('[Qualidade] Erro ao comprimir foto de anexo:', err);
     }
+    if (i + 1 < files.length) await new Promise(r => setTimeout(r, 0));
   }
 
   event.target.value = '';
