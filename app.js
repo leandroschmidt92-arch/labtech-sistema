@@ -21584,8 +21584,9 @@ async function _initQualListener(){
     _fluxolabScheduleSyncLiberados();
     if (typeof window._pvRenderModalTable === 'function' && document.getElementById('pv-modal') && document.getElementById('pv-modal').style.display === 'flex') { window._pvRenderModalTable(); }
     if (typeof window._pvcRenderModalTable === 'function' && document.getElementById('pvc-modal') && document.getElementById('pvc-modal').style.display === 'flex') { window._pvcRenderModalTable(); }
-    const view = document.getElementById('view-qualidade') || document.getElementById('view-gaiola-lab');
-    if(view && view.classList.contains('active')) renderQualRegistros();
+    const _vGL = document.getElementById('view-gaiola-lab');
+    const _vQL = document.getElementById('view-qualidade');
+    if((_vGL && _vGL.classList.contains('active')) || (_vQL && _vQL.classList.contains('active'))) renderQualRegistros();
     if(typeof updateSummary === 'function') updateSummary();
   }
   async function _reloadQualLib(){
@@ -21610,8 +21611,9 @@ async function _initQualListener(){
       window._qualLiberadas[r.id] = rec;
     });
     _fluxolabScheduleSyncLiberados();
-    const view = document.getElementById('view-qualidade') || document.getElementById('view-gaiola-lab');
-    if(view && view.classList.contains('active')) renderQualRegistros();
+    const _vGL = document.getElementById('view-gaiola-lab');
+    const _vQL = document.getElementById('view-qualidade');
+    if((_vGL && _vGL.classList.contains('active')) || (_vQL && _vQL.classList.contains('active'))) renderQualRegistros();
     const libPanel = document.getElementById('qual-lib-panel-overlay');
     if(libPanel && libPanel.style.display !== 'none' && typeof _qualRenderLiberadasList === 'function') _qualRenderLiberadasList();
   }
@@ -21621,8 +21623,9 @@ async function _initQualListener(){
     await Promise.all([_reloadQualReg(), _reloadQualLib()]);
     window._qualLastLoadedAt = Date.now();
   } else {
-    const view = document.getElementById('view-qualidade') || document.getElementById('view-gaiola-lab');
-    if (view && view.classList.contains('active')) renderQualRegistros();
+    const _vGL = document.getElementById('view-gaiola-lab');
+    const _vQL = document.getElementById('view-qualidade');
+    if((_vGL && _vGL.classList.contains('active')) || (_vQL && _vQL.classList.contains('active'))) renderQualRegistros();
   }
   if(typeof updateSummary === 'function') updateSummary();
   window._reloadQualReg = _reloadQualReg;
@@ -21671,12 +21674,15 @@ async function _initQualListener(){
         }
         if (r.etiqueta_impressa !== undefined) rec.etiqueta_impressa = r.etiqueta_impressa;
         if (r.chamado_aberto !== undefined) rec.chamado_aberto = r.chamado_aberto;
+        if (r.contador_pb != null && rec.contador_pb == null) rec.contador_pb = r.contador_pb;
+        if (r.contador_color !== undefined && rec.contador_color === undefined) rec.contador_color = r.contador_color;
         _qualRegistros[r.id] = rec;
       }
     } catch (e) { return _throttledReloadQualReg(); }
     _fluxolabScheduleSyncLiberados();
-    const view = document.getElementById('view-qualidade') || document.getElementById('view-gaiola-lab');
-    if (view && view.classList.contains('active')) renderQualRegistros();
+    const _vGL = document.getElementById('view-gaiola-lab');
+    const _vQL = document.getElementById('view-qualidade');
+    if ((_vGL && _vGL.classList.contains('active')) || (_vQL && _vQL.classList.contains('active'))) renderQualRegistros();
     if (typeof updateSummary === 'function') updateSummary();
   }
 
@@ -21702,8 +21708,9 @@ async function _initQualListener(){
       }
     } catch (e) { return _throttledReloadQualLib(); }
     _fluxolabScheduleSyncLiberados();
-    const view = document.getElementById('view-qualidade') || document.getElementById('view-gaiola-lab');
-    if (view && view.classList.contains('active')) renderQualRegistros();
+    const _vGL = document.getElementById('view-gaiola-lab');
+    const _vQL = document.getElementById('view-qualidade');
+    if ((_vGL && _vGL.classList.contains('active')) || (_vQL && _vQL.classList.contains('active'))) renderQualRegistros();
     const libPanel = document.getElementById('qual-lib-panel-overlay');
     if (libPanel && libPanel.style.display !== 'none' && typeof _qualRenderLiberadasList === 'function') _qualRenderLiberadasList();
   }
@@ -22941,6 +22948,11 @@ if (!window._qualEscListenerRegistrado) {
         qualFecharFotoLightbox();
         return;
       }
+      const mc = document.getElementById('modal-qual-editar-contador');
+      if (mc && mc.style.display === 'flex') {
+        qualFecharModalEditarContador();
+        return;
+      }
       const ma = document.getElementById('modal-qual-anexar-fotos');
       if (ma && ma.style.display === 'flex') {
         qualFecharModalAnexarFotos();
@@ -23968,6 +23980,259 @@ async function reverterEtiquetaImpressa(id){
 }
 window.reverterEtiquetaImpressa = reverterEtiquetaImpressa;
 
+// ════════════════════════════════════════════════════════════════════
+// QUALIDADE — Liberação pontual de edição de contador (trava após alterar)
+// Apenas Admin libera por registro; setor Qualidade altera e o registro
+// trava novamente automaticamente ao salvar.
+// ════════════════════════════════════════════════════════════════════
+window._qualEditContRegId = null;
+window._qualEditContSalvando = false;
+
+window.qualToggleLiberarContador = async function(regId, liberar) {
+  try {
+    if (!(currentUser && currentUser.isAdmin)) {
+      alert('Apenas administradores podem liberar ou travar a edição de contador.');
+      return;
+    }
+    const localRec = (_qualRegistros && _qualRegistros[regId]) || {};
+    const selb = localRec.selb || 'este registro';
+    const msg = liberar
+      ? `Liberar a edição de contador do SELB ${selb} para o setor Qualidade?\n\nApós o contador ser alterado e salvo, ele será travado novamente automaticamente.`
+      : `Travar novamente a edição de contador do SELB ${selb}?`;
+    if (!confirm(msg)) return;
+
+    // Busca o raw mais recente no Supabase para não sobrescrever fotos/status concorrentes
+    let baseRaw = { ...localRec };
+    const { data: freshRow, error: fetchErr } = await _supaAuthed()
+      .from('qualidade_registros')
+      .select('id, raw')
+      .eq('id', regId)
+      .maybeSingle();
+    if (fetchErr) throw fetchErr;
+    if (freshRow && freshRow.raw) {
+      baseRaw = typeof freshRow.raw === 'string' ? JSON.parse(freshRow.raw) : { ...freshRow.raw };
+    }
+
+    const nextRaw = {
+      ...baseRaw,
+      contador_edicao_liberada: !!liberar,
+      contador_edicao_liberada_ts: liberar ? Date.now() : null,
+      contador_edicao_liberada_by: liberar ? ((currentUser && currentUser.name) || 'Admin') : null
+    };
+    delete nextRaw._id;
+
+    const { error: upErr } = await _supaAuthed()
+      .from('qualidade_registros')
+      .update({ raw: nextRaw })
+      .eq('id', regId);
+    if (upErr) throw upErr;
+
+    _qualRegistros[regId] = { ...nextRaw, id: regId };
+    if (typeof renderQualRegistros === 'function') renderQualRegistros();
+    if (typeof _qualNotificar === 'function') {
+      _qualNotificar(
+        liberar
+          ? `🔓 Edição de contador liberada para Qualidade (${selb}). Trava automaticamente após alterar.`
+          : `🔒 Edição de contador travada novamente (${selb}).`,
+        'ok'
+      );
+    }
+  } catch (e) {
+    alert('Erro ao atualizar liberação de contador: ' + (e.message || e));
+  }
+};
+
+window.qualAbrirModalEditarContador = function(regId) {
+  const rec = _qualRegistros && _qualRegistros[regId];
+  if (!rec) {
+    alert('Registro não encontrado.');
+    return;
+  }
+  const isAdmin = !!(currentUser && currentUser.isAdmin);
+  const isQual = !!(currentUser && currentUser.sector === 'QUALIDADE');
+  if (!isAdmin && !(isQual && rec.contador_edicao_liberada)) {
+    alert('A edição de contador deste registro está travada. Solicite liberação ao administrador.');
+    return;
+  }
+
+  const modal = document.getElementById('modal-qual-editar-contador');
+  const titEl = document.getElementById('modal-qual-edit-cont-titulo');
+  const subEl = document.getElementById('modal-qual-edit-cont-sub');
+  const avisoEl = document.getElementById('modal-qual-edit-cont-aviso');
+  const pbInp = document.getElementById('qual-edit-cont-pb');
+  const colInp = document.getElementById('qual-edit-cont-color');
+  const atualEl = document.getElementById('qual-edit-cont-atual');
+  const errEl = document.getElementById('qual-edit-cont-err');
+  const btnSalvar = document.getElementById('qual-edit-cont-btn-salvar');
+  if (!modal || !pbInp || !colInp) return;
+
+  window._qualEditContRegId = regId;
+  const pbAtual = rec.contador_pb ?? rec.contador ?? 0;
+  const hasColAtual = rec.contador_color != null && rec.contador_color !== '';
+  const colAtual = hasColAtual ? Number(rec.contador_color) : null;
+
+  if (titEl) titEl.innerHTML = '✏️ Alterar Contador — <span style="color:var(--accent);font-family:var(--mono)">' + esc(rec.selb || '—') + '</span>';
+  if (subEl) subEl.textContent = (rec.equipamento || '—') + (rec.data ? ' · ' + rec.data : '');
+
+  if (avisoEl) {
+    if (!isAdmin) {
+      avisoEl.style.color = '#fbbf24';
+      avisoEl.style.background = 'rgba(245,166,35,0.10)';
+      avisoEl.style.borderColor = 'rgba(245,166,35,0.38)';
+      avisoEl.innerHTML = '🔓 Edição liberada por <b>' + esc(rec.contador_edicao_liberada_by || 'Administrador') + '</b>. Após salvar a alteração, este registro será <b>travado automaticamente</b>.';
+    } else if (rec.contador_edicao_liberada) {
+      avisoEl.style.color = '#fbbf24';
+      avisoEl.style.background = 'rgba(245,166,35,0.10)';
+      avisoEl.style.borderColor = 'rgba(245,166,35,0.38)';
+      avisoEl.innerHTML = '🔓 Este registro está liberado para Qualidade. Ao salvar aqui, o contador será atualizado e a edição será <b>travada novamente</b>.';
+    } else {
+      avisoEl.style.color = '#38bdf8';
+      avisoEl.style.background = 'rgba(56,189,248,0.10)';
+      avisoEl.style.borderColor = 'rgba(56,189,248,0.35)';
+      avisoEl.innerHTML = '🛡️ Alteração direta como Administrador. O registro continuará travado para o setor Qualidade.';
+    }
+  }
+
+  pbInp.value = String(pbAtual);
+  colInp.value = colAtual != null ? String(colAtual) : '';
+  if (atualEl) {
+    atualEl.textContent = 'Valor atual → PB: ' + Number(pbAtual).toLocaleString('pt-BR') + (colAtual != null ? '  |  COR: ' + Number(colAtual).toLocaleString('pt-BR') : '');
+  }
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+  if (btnSalvar) {
+    btnSalvar.disabled = false;
+    btnSalvar.textContent = (!isAdmin || rec.contador_edicao_liberada) ? '💾 Salvar e Travar' : '💾 Salvar Contador';
+  }
+
+  modal.style.setProperty('display', 'flex', 'important');
+  modal.classList.remove('hidden');
+  setTimeout(function() { pbInp.focus(); pbInp.select(); }, 50);
+};
+
+window.qualFecharModalEditarContador = function() {
+  const modal = document.getElementById('modal-qual-editar-contador');
+  if (modal) {
+    modal.style.display = 'none';
+    modal.classList.add('hidden');
+  }
+  window._qualEditContRegId = null;
+};
+
+window.qualSalvarEdicaoContador = async function() {
+  if (window._qualEditContSalvando) return;
+  const regId = window._qualEditContRegId;
+  if (!regId) return;
+
+  const pbInp = document.getElementById('qual-edit-cont-pb');
+  const colInp = document.getElementById('qual-edit-cont-color');
+  const errEl = document.getElementById('qual-edit-cont-err');
+  const btnSalvar = document.getElementById('qual-edit-cont-btn-salvar');
+
+  const showErr = function(msg) {
+    if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
+    else alert(msg);
+  };
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+
+  const isAdmin = !!(currentUser && currentUser.isAdmin);
+  const isQual = !!(currentUser && currentUser.sector === 'QUALIDADE');
+  if (!isAdmin && !isQual) {
+    showErr('Você não tem permissão para alterar contadores.');
+    return;
+  }
+
+  const pbStr = (pbInp && pbInp.value != null ? String(pbInp.value) : '').trim();
+  const colStr = (colInp && colInp.value != null ? String(colInp.value) : '').trim();
+  if (pbStr === '' || isNaN(Number(pbStr)) || Number(pbStr) < 0) {
+    showErr('Informe um Contador PB válido (número maior ou igual a 0).');
+    if (pbInp) pbInp.focus();
+    return;
+  }
+  if (colStr !== '' && (isNaN(Number(colStr)) || Number(colStr) < 0)) {
+    showErr('O Contador Color deve ser um número válido (ou ficar em branco).');
+    if (colInp) colInp.focus();
+    return;
+  }
+
+  const novoPb = Number(pbStr);
+  const novoColor = colStr !== '' ? Number(colStr) : null;
+
+  window._qualEditContSalvando = true;
+  if (btnSalvar) { btnSalvar.disabled = true; btnSalvar.textContent = '⏳ Salvando...'; }
+
+  try {
+    // Revalida o registro direto no Supabase (garante que a liberação ainda está ativa e evita perda de campos concorrentes)
+    const { data: freshRow, error: fetchErr } = await _supaAuthed()
+      .from('qualidade_registros')
+      .select('id, raw, contador_pb, contador_color')
+      .eq('id', regId)
+      .maybeSingle();
+    if (fetchErr) throw fetchErr;
+    if (!freshRow) throw new Error('Registro não encontrado no banco.');
+
+    let freshRaw = freshRow.raw;
+    if (typeof freshRaw === 'string') { try { freshRaw = JSON.parse(freshRaw); } catch (e) { freshRaw = null; } }
+    if (!freshRaw || typeof freshRaw !== 'object') freshRaw = { ...(_qualRegistros[regId] || {}) };
+
+    if (!isAdmin && !freshRaw.contador_edicao_liberada) {
+      _qualRegistros[regId] = { ...freshRaw, id: regId };
+      if (typeof renderQualRegistros === 'function') renderQualRegistros();
+      showErr('A edição de contador deste registro já está travada. Solicite nova liberação ao administrador.');
+      return;
+    }
+
+    const anteriorPb = Number(freshRaw.contador_pb ?? freshRaw.contador ?? freshRow.contador_pb ?? 0);
+    const anteriorColorRaw = freshRaw.contador_color ?? freshRow.contador_color;
+    const anteriorColor = (anteriorColorRaw != null && anteriorColorRaw !== '') ? Number(anteriorColorRaw) : null;
+
+    if (anteriorPb === novoPb && anteriorColor === novoColor) {
+      showErr('Altere o contador PB ou Color antes de salvar (os valores estão iguais aos atuais).');
+      return;
+    }
+
+    const nextRaw = {
+      ...freshRaw,
+      contador_pb: novoPb,
+      contador: novoPb, // retrocompatibilidade
+      contador_color: novoColor,
+      // Trava automaticamente após alterar
+      contador_edicao_liberada: false,
+      contador_edicao_liberada_ts: null,
+      contador_edicao_liberada_by: null,
+      contador_editado_em: Date.now(),
+      contador_editado_por: (currentUser && currentUser.name) || (isAdmin ? 'Admin' : 'Qualidade'),
+      contador_anterior_pb: anteriorPb,
+      contador_anterior_color: anteriorColor
+    };
+    delete nextRaw._id;
+
+    const { error: upErr } = await _supaAuthed()
+      .from('qualidade_registros')
+      .update({
+        contador_pb: novoPb,
+        contador_color: novoColor,
+        raw: nextRaw
+      })
+      .eq('id', regId);
+    if (upErr) throw upErr;
+
+    _qualRegistros[regId] = { ...nextRaw, id: regId };
+    qualFecharModalEditarContador();
+    if (typeof renderQualRegistros === 'function') renderQualRegistros();
+    if (typeof _qualNotificar === 'function') {
+      _qualNotificar(`✅ Contador de ${nextRaw.selb || 'registro'} alterado! Edição travada novamente.`, 'ok');
+    }
+  } catch (e) {
+    showErr('Erro ao salvar contador: ' + (e.message || e));
+  } finally {
+    window._qualEditContSalvando = false;
+    if (btnSalvar) {
+      btnSalvar.disabled = false;
+      btnSalvar.textContent = '💾 Salvar e Travar';
+    }
+  }
+};
+
 window.copiarSelbsQualidade = function() {
   const trs = document.querySelectorAll('#qual-reg-body tr[data-selb]');
   if(!trs.length) {
@@ -24473,6 +24738,8 @@ function renderQualRegistros(){
 
   tbody.innerHTML = visibleEntries.map(r => {
     const isAdmin = !!(currentUser && currentUser.isAdmin);
+    const isQualSector = !!(currentUser && !isAdmin && currentUser.sector === 'QUALIDADE');
+    const contLiberado = !!r.contador_edicao_liberada;
     const canPrintLabel = isAdmin || !!(currentUser && (currentUser.sector === 'DESMEMBRAMENTO' || currentUser.sector === 'PCP' || currentUser.sector === 'QUALIDADE'));
     const canDelete = isAdmin;
     const chamado = !!r.chamado_aberto;
@@ -24528,6 +24795,19 @@ function renderQualRegistros(){
             title="Copiar contador Color"
             style="margin-left:3px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:var(--muted);font-size:10px;font-weight:600;padding:1px 4px;cursor:pointer;transition:all .15s">⧉</button>
         ` : ''}
+        ${r.contador_editado_em ? `<div style="margin-top:2px;font-family:var(--font);font-size:9.5px;font-weight:600;color:var(--muted);opacity:.85" title="Alterado por ${String(r.contador_editado_por || '—').replace(/"/g,'&quot;')} em ${new Date(r.contador_editado_em).toLocaleString('pt-BR')} (anterior: PB ${Number(r.contador_anterior_pb ?? 0).toLocaleString('pt-BR')}${r.contador_anterior_color != null ? ' / COR ' + Number(r.contador_anterior_color).toLocaleString('pt-BR') : ''})">✎ alterado</div>` : ''}
+        ${isAdmin ? `
+          <div style="margin-top:4px;display:flex;justify-content:flex-end;align-items:center;gap:4px">
+            ${contLiberado
+              ? `<button type="button" onclick="qualToggleLiberarContador('${r._id}', false)" title="Edição liberada para Qualidade${r.contador_edicao_liberada_by ? ' por ' + String(r.contador_edicao_liberada_by).replace(/"/g,'&quot;') : ''} — clique para travar novamente" style="background:rgba(245,166,35,0.18);border:1px solid rgba(245,166,35,0.55);border-radius:5px;color:#fbbf24;font-family:var(--font);font-size:10px;font-weight:700;padding:2px 6px;cursor:pointer;white-space:nowrap">🔓 Liberado · 🔒</button>`
+              : `<button type="button" onclick="qualToggleLiberarContador('${r._id}', true)" title="Liberar edição de contador deste registro para o setor Qualidade (trava automaticamente após alterar)" style="background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.42);border-radius:5px;color:#38bdf8;font-family:var(--font);font-size:10px;font-weight:700;padding:2px 6px;cursor:pointer;white-space:nowrap">🔓 Liberar</button>`}
+            <button type="button" onclick="qualAbrirModalEditarContador('${r._id}')" title="Alterar contador diretamente (Admin)" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.18);border-radius:5px;color:var(--muted);font-family:var(--font);font-size:10px;font-weight:700;padding:2px 5px;cursor:pointer;white-space:nowrap">✏️</button>
+          </div>
+        ` : (isQualSector && contLiberado ? `
+          <div style="margin-top:4px;display:flex;justify-content:flex-end">
+            <button type="button" onclick="qualAbrirModalEditarContador('${r._id}')" title="Edição liberada pelo administrador — trava automaticamente após salvar" style="background:rgba(245,166,35,0.20);border:1px solid rgba(245,166,35,0.60);border-radius:5px;color:#fbbf24;font-family:var(--font);font-size:10px;font-weight:800;padding:2px 7px;cursor:pointer;white-space:nowrap">✏️ Alterar</button>
+          </div>
+        ` : '')}
       </td>
       <td style="white-space:nowrap;font-size:11px;padding:6px 6px;text-align:center">
         ${(function(){
