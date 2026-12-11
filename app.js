@@ -159,7 +159,7 @@ function _fluxolabLogEntry(selb, de, para, equipamento, detalhes) {
     ts:         Date.now(),
     equipamento: equipamento || (typeof getEquipName === 'function' ? getEquipName(selb) : '') || '',
     tipo:       det.tipo || 'movimentacao',       // 'inicio' | 'finalizar' | 'manual' | 'auditoria' | 'movimentacao'
-    resultado:  det.resultado || '',              // 'ok' | 'aguardando' | 'scrap' | 'rep' | 'cancelado'
+    resultado:  det.resultado || '',              // 'ok' | 'aguardando' | 'triado_ag_pecas' | 'scrap' | 'rep' | 'cancelado'
     destinoEscolhido: det.destinoEscolhido || '',  // valor escolhido manualmente pelo usuário (quando aplicável)
     automatico: det.automatico !== undefined ? !!det.automatico : true, // false = usuário escolheu o destino manualmente
     obs:        det.obs || '',
@@ -326,11 +326,12 @@ function _fluxolabRenderLog() {
       movimentacao:  { label: 'Movimentação',  color: 'var(--muted)' },
     };
     const RES_META = {
-      ok:         { label: 'Aprovado',   color: '#4ade80' },
-      aguardando: { label: 'Aguard. Peça', color: '#f5a623' },
-      scrap:      { label: 'Scrap',      color: '#f25757' },
-      rep:        { label: 'Reprovado',  color: '#f25757' },
-      cancelado:  { label: 'Cancelado',  color: '#f25757' },
+      ok:              { label: 'Aprovado',         color: '#4ade80' },
+      aguardando:      { label: 'Aguard. Peça',     color: '#f5a623' },
+      triado_ag_pecas: { label: 'Triado Ag. Peças', color: '#22d3ee' },
+      scrap:           { label: 'Scrap',            color: '#f25757' },
+      rep:             { label: 'Reprovado',        color: '#f25757' },
+      cancelado:       { label: 'Cancelado',        color: '#f25757' },
     };
     const tipoM = TIPO_META[entry.tipo] || null;
     const resM  = entry.resultado ? RES_META[entry.resultado] : null;
@@ -1497,7 +1498,7 @@ function applyUserSnapshot(freshUsers){
         const finishedToday = _historyReady && history.find(h =>
           h.uid === fu.id &&
           h.selb === fu._selb &&
-          ['ok','rep','scrap','cancelado','Máquina A','aguardando','closed_stale'].includes(h.status) &&
+          ['ok','rep','scrap','cancelado','Máquina A','aguardando','triado_ag_pecas','closed_stale'].includes(h.status) &&
           (!fu._startEpoch || !h.startEpoch || h.startEpoch >= fu._startEpoch - 5000)
         );
         if (!finishedToday && fu._status !== 'aguardando') {
@@ -1596,7 +1597,7 @@ function applyUserSnapshot(freshUsers){
         const hasFinishedRec = history.some(h =>
           h.uid === fu.id &&
           h.selb === prevSelb &&
-          ['ok','rep','scrap','cancelado','Máquina A'].includes(h.status) &&
+          ['ok','rep','scrap','cancelado','Máquina A','aguardando','triado_ag_pecas'].includes(h.status) &&
           (h._dateKey === todayDkSync || h.endDateKey === todayDkSync)
         );
         if (!hasFinishedRec && !window._pendingTodayHistRefreshTimer) {
@@ -1732,7 +1733,7 @@ function startRealtimeSync(){
                 window._historyStateForPrinting[r._docId] = stateStr;
                 // Impressão condicional da etiqueta de peça
                 const isRecent = (Date.now() - (r.endEpoch || r.startEpoch || Date.now())) < 15000;
-                if ((!isFirstLoad || isRecent) && (r.status === 'aguardando' || r.automatico === false)) {
+                if ((!isFirstLoad || isRecent) && (r.status === 'aguardando' || r.status === 'triado_ag_pecas' || r.automatico === false)) {
                   window._triggerPrintForSelb(r.selb);
                 }
               }
@@ -1748,7 +1749,7 @@ function startRealtimeSync(){
         // - 'running' de COMPLEXA (ou ativo no operador)
         const prevPool = history.filter(h => h._dateKey !== dk);
         const prevRelevant = prevPool.filter(h => {
-          if(h.status === 'aguardando') return true;
+          if(h.status === 'aguardando' || h.status === 'triado_ag_pecas') return true;
           if(h.status === 'ok'){
             if(h.contarNoCard === true && h.contarNoCardDia === todayDkNow) return true;
             if(typeof isGenuineOvernightRecord === 'function' && isGenuineOvernightRecord(h, prevPool, todayDkNow, todayStartNow)) return true;
@@ -1778,7 +1779,7 @@ function startRealtimeSync(){
       } else {
         const todayDk3 = new Date().toDateString().replace(/ /g,'_');
         if(dk === todayDk3){
-          history = history.filter(h => h._dateKey !== dk && (h.status === 'aguardando' || (h.status === 'ok' && h.contarNoCard === true && h.contarNoCardDia === todayDk3)));
+          history = history.filter(h => h._dateKey !== dk && (h.status === 'aguardando' || h.status === 'triado_ag_pecas' || (h.status === 'ok' && h.contarNoCard === true && h.contarNoCardDia === todayDk3)));
         }
       }
       _historyReady = true;
@@ -1815,7 +1816,7 @@ function startRealtimeSync(){
             }
           } else if ((s.status === 'running' || s.status === 'paused' || s.status === 'aguardando') && s.selb) {
             // Se o SELB que estava rodando neste card acabou de ser finalizado/cancelado/aguardando peça no history, libera o card na hora
-            const hFinished = history.find(h => h.uid === u.id && h.selb === s.selb && ['ok','rep','scrap','cancelado','Máquina A','aguardando'].includes(h.status) && (!s.startEpoch || !h.startEpoch || h.startEpoch >= s.startEpoch - 5000));
+            const hFinished = history.find(h => h.uid === u.id && h.selb === s.selb && ['ok','rep','scrap','cancelado','Máquina A','aguardando','triado_ag_pecas'].includes(h.status) && (!s.startEpoch || !h.startEpoch || h.startEpoch >= s.startEpoch - 5000));
             if (hFinished) {
               if (timers[u.id]) { clearInterval(timers[u.id]); delete timers[u.id]; }
               s.status = 'idle';
@@ -2159,7 +2160,7 @@ async function checkDayReset(){
               ? isGenuineOvernightRecord(r, allPrevRecs, todayDk2, todayStart2)
               : (r.status === 'ok' && r.contarNoCard === true && r.contarNoCardDia === todayDk2);
           });
-          const prevAg = allPrevRecs.filter(r => r.status === 'aguardando');
+          const prevAg = allPrevRecs.filter(r => r.status === 'aguardando' || r.status === 'triado_ag_pecas');
           allPrevRecs.forEach(r => {
             if (r.status === 'ok' && !prevOk.includes(r)) r._overnightInvalid = true;
           });
@@ -2264,7 +2265,7 @@ function bootApp(){
           ? isGenuineOvernightRecord(r, allPrev, todayDkPrev, todayStart)
           : (r.status === 'ok' && r.contarNoCard === true && r.contarNoCardDia === todayDkPrev);
       });
-      const prevAgToday = allPrev.filter(r => r.status === 'aguardando');
+      const prevAgToday = allPrev.filter(r => r.status === 'aguardando' || r.status === 'triado_ag_pecas');
       allPrev.forEach(r => {
         if (r.status === 'ok' && !prevOkToday.includes(r)) r._overnightInvalid = true;
       });
@@ -2326,32 +2327,49 @@ function bootApp(){
       }).catch(()=>{});
 
     const _14dAgoBoot = _todayStartBoot - (14 * 86400000);
+    const _mergePendingRows = (_rows) => {
+      if(!Array.isArray(_rows) || !_rows.length) return;
+      let _addedAg = false;
+      _rows.forEach(row => {
+        const raw = (row.raw && typeof row.raw === 'object') ? row.raw : {};
+        const st = raw.status || row.status;
+        if(st !== 'aguardando' && st !== 'triado_ag_pecas') return;
+        const rec = { ...raw, status: st, _docId: row.id, _dateKey: row.date_key || raw._dateKey || '' };
+        const idx = history.findIndex(h => h._docId === rec._docId);
+        if(idx === -1){ history.push(rec); _addedAg = true; }
+        else { history[idx] = { ...history[idx], ...rec }; _addedAg = true; }
+      });
+      if(_addedAg && currentUser){
+        updateSummary();
+        if(document.getElementById('cards-grid') && typeof renderCard === 'function'){
+          users.filter(u => u.active && !u.hidden).forEach(u => {
+            if(document.getElementById('card-' + u.id)) renderCard(u.id);
+          });
+        }
+        if(document.getElementById('view-pecas')?.classList.contains('active') && typeof renderPecasView === 'function'){
+          renderPecasView();
+        }
+      }
+    };
+
     _supa.from('history')
       .select('id,date_key,raw,status,start_epoch')
       .neq('date_key', _todayDkBoot)
       .gte('start_epoch', _14dAgoBoot)
       .eq('status', 'aguardando')
       .limit(100)
-      .then(({ data: _agRows }) => {
-        if(!Array.isArray(_agRows) || !_agRows.length) return;
-        let _addedAg = false;
-        _agRows.forEach(row => {
-          const raw = (row.raw && typeof row.raw === 'object') ? row.raw : {};
-          if((raw.status || row.status) !== 'aguardando') return;
-          const rec = { ...raw, status: 'aguardando', _docId: row.id, _dateKey: row.date_key || raw._dateKey || '' };
-          const idx = history.findIndex(h => h._docId === rec._docId);
-          if(idx === -1){ history.push(rec); _addedAg = true; }
-          else { history[idx] = { ...history[idx], ...rec }; _addedAg = true; }
-        });
-        if(_addedAg && currentUser){
-          updateSummary();
-          if(document.getElementById('cards-grid') && typeof renderCard === 'function'){
-            users.filter(u => u.active && !u.hidden).forEach(u => {
-              if(document.getElementById('card-' + u.id)) renderCard(u.id);
-            });
-          }
-        }
-      }).catch(()=>{});
+      .then(({ data }) => _mergePendingRows(data))
+      .catch(()=>{});
+
+    // Equipamentos triados aguardando peças (Complexa): busca todos ainda ativos, mesmo > 14 dias
+    _supa.from('history')
+      .select('id,date_key,raw,status,start_epoch')
+      .neq('date_key', _todayDkBoot)
+      .eq('status', 'triado_ag_pecas')
+      .order('start_epoch', { ascending: false })
+      .limit(200)
+      .then(({ data }) => _mergePendingRows(data))
+      .catch(()=>{});
   } catch(_e){}
 
   // Processa login pendente (admin com sessão salva)
@@ -2619,10 +2637,10 @@ function isRecordCountedOnCardToday(h){
   return isGenuineOvernightRecord(h, history, todayDk, todayStart);
 }
 
-// Define se um registro 'aguardando' (Aguardando Peça) pertence ao dia de HOJE
+// Define se um registro 'aguardando' ou 'triado_ag_pecas' pertence ao dia de HOJE
 // para exibição em amarelo dentro do card do operador e no informativo "Ag.peça".
 function isAguardandoOnCardToday(h){
-  if(!h || h.status !== 'aguardando') return false;
+  if(!h || (h.status !== 'aguardando' && h.status !== 'triado_ag_pecas')) return false;
   const todayDk = new Date().toDateString().replace(/ /g,'_');
   const todayStart = (() => { const d = new Date(); d.setHours(0,0,0,0); return d.getTime(); })();
   if(h.endDateKey === todayDk) return true;
@@ -3416,7 +3434,7 @@ function opUpdateTimer(uid){
 function opRenderHistory(uid){
   const todayDk = new Date().toDateString().replace(/ /g,'_');
   const recs = history
-    .filter(h => h.uid === uid && h._dateKey === todayDk && ['ok','rep','scrap'].includes(h.status))
+    .filter(h => h.uid === uid && h._dateKey === todayDk && ['ok','rep','scrap','triado_ag_pecas'].includes(h.status))
     .sort((a,b) => (b.startEpoch||0) - (a.startEpoch||0))
     .slice(0, 8);
 
@@ -3426,8 +3444,8 @@ function opRenderHistory(uid){
     listEl.innerHTML = `<div style="font-size:12px;color:var(--muted);text-align:center;padding:12px">Nenhum SELB finalizado hoje</div>`;
     return;
   }
-  const stLabel = {ok:'✅ Aprovado', rep:'❌ Reprovado', scrap:'🗑️ SCRAP'};
-  const stColor = {ok:'var(--accent2)', rep:'var(--danger)', scrap:'var(--purple)'};
+  const stLabel = {ok:'✅ Aprovado', rep:'❌ Reprovado', scrap:'🗑️ SCRAP', triado_ag_pecas:'🔎 Triado Ag. Peças'};
+  const stColor = {ok:'var(--accent2)', rep:'var(--danger)', scrap:'var(--purple)', triado_ag_pecas:'#22d3ee'};
   listEl.innerHTML = recs.map(r=>`
     <div style="background:var(--bg2);border:1px solid ${r.status==='rep'?'rgba(242,87,87,.3)':'var(--border)'};border-radius:10px;padding:10px 14px">
       <div style="display:flex;justify-content:space-between;align-items:center">
@@ -3857,7 +3875,7 @@ function getTodayAguardandoList(uid){
         sector: h.sector,
         equipamento: h.equipamento,
         sec: calcDuracaoLiquida(h),
-        status: 'aguardando',
+        status: h.status || 'aguardando',
         _orderTs: h.endEpoch || h.startEpoch || 0
       });
     });
@@ -4199,7 +4217,8 @@ function _tvgRenderOp(uid, skipFit){
       const rec = aguardando[i - totalDia - 1];
       const txt = rec ? fmtCompactDuration(rec.sec) : '';
       const lbl = (rec && rec.selb && String(rec.selb).trim()) ? String(rec.selb).trim().toUpperCase() : `P${i - totalDia}`;
-      const title = `${rec && rec.selb ? rec.selb + ' — ' : ''}Aguardando Peça${rec && rec.equipamento ? ' • ' + rec.equipamento : ''}`;
+      const stTxt = (rec && rec.status === 'triado_ag_pecas') ? 'TRIADO AG. PEÇAS' : 'Aguardando Peça';
+      const title = `${rec && rec.selb ? rec.selb + ' — ' : ''}${stTxt}${rec && rec.equipamento ? ' • ' + rec.equipamento : ''}`;
       steps += `<div class="tvg-step ag-peca" title="${esc(title)}"><i>${esc(lbl)}</i>${txt}</div>`;
     } else {
       steps += `<div class="tvg-step pend${i <= ex.expected ? ' due' : ''}"><i>${i}</i></div>`;
@@ -4404,7 +4423,8 @@ function renderCard(uid){
       const top = fmtCompactDuration(rec.sec);
       const bot = avgSec ? fmtCompactDuration(avgSec) : '';
       const lbl = (rec.selb && String(rec.selb).trim()) ? String(rec.selb).trim().toUpperCase() : `P${idx + 1}`;
-      const title = `${rec.selb ? rec.selb + ' — ' : ''}Aguardando Peça${rec.equipamento ? ' • ' + rec.equipamento : ''}`;
+      const stTxt = rec.status === 'triado_ag_pecas' ? 'TRIADO AG. PEÇAS' : 'Aguardando Peça';
+      const title = `${rec.selb ? rec.selb + ' — ' : ''}${stTxt}${rec.equipamento ? ' • ' + rec.equipamento : ''}`;
       stepsHtml += `<div class="cc-step ag-peca" title="${esc(title)}">${top ? `<span class="cc-t-top">${top}</span>` : ''}${esc(lbl)}${bot ? `<span class="cc-t-bot">${bot}</span>` : ''}</div>`;
     });
     const showTimer = (isRun || isPaus || isAg) && s.selb;
@@ -4502,7 +4522,8 @@ function renderCard(uid){
             const labelTop = fmtCompactDuration(rec.sec);
             const labelBottom = avgSec ? fmtCompactDuration(avgSec) : '';
             const lbl = (rec.selb && String(rec.selb).trim()) ? String(rec.selb).trim().toUpperCase() : `P${idx + 1}`;
-            const title = `${rec.selb ? rec.selb + ' — ' : ''}Aguardando Peça${rec.equipamento ? ' • ' + rec.equipamento : ''}`;
+            const stTxt = rec.status === 'triado_ag_pecas' ? 'TRIADO AG. PEÇAS' : 'Aguardando Peça';
+            const title = `${rec.selb ? rec.selb + ' — ' : ''}${stTxt}${rec.equipamento ? ' • ' + rec.equipamento : ''}`;
             h += `<div class="step active ag-peca" title="${esc(title)}">
               ${labelTop ? `<span class="step-time step-time-top">${labelTop}</span>` : ''}
               ${labelBottom ? `<span class="step-time step-time-bottom">${labelBottom}</span>` : ''}
@@ -5602,7 +5623,7 @@ async function confirmarInicio(){
   // IMPORTANTE: aqui apenas retomamos o trabalho — a máquina NÃO foi concluída.
   // Por isso o registro de 'aguardando' é EXCLUÍDO (não marcado como 'ok'),
   // evitando que ele seja contado como uma máquina finalizada no dia.
-  const todosAguardando = history.filter(h => h.selb === selb && h.status === 'aguardando');
+  const todosAguardando = history.filter(h => h.selb === selb && (h.status === 'aguardando' || h.status === 'triado_ag_pecas'));
   for(const prevAg of todosAguardando){
     if(prevAg.duracao && !initialElapsed){
       initialElapsed = timeStrToSec(prevAg.duracao) || 0;
@@ -5762,6 +5783,27 @@ function _openFinDirect(uid){
   document.getElementById('mfin-motivo').value='';
   document.getElementById('mfin-motivo-cancelado').value='';
   document.getElementById('mfin-comentario').value='';
+  // Opção "TRIADO AG. PEÇAS" visível apenas para o setor COMPLEXA
+  const resSel = document.getElementById('mfin-result');
+  const isComplexaFin = !!(u && u.sector === 'COMPLEXA');
+  let optTriado = document.getElementById('mfin-opt-triado');
+  if(isComplexaFin){
+    if(!optTriado && resSel){
+      optTriado = document.createElement('option');
+      optTriado.id = 'mfin-opt-triado';
+      optTriado.value = 'triado_ag_pecas';
+      optTriado.textContent = 'TRIADO AG. PEÇAS';
+      const optScrap = resSel.querySelector('option[value="scrap"]');
+      resSel.insertBefore(optTriado, optScrap || null);
+    }
+    if(optTriado){
+      optTriado.style.display = '';
+      optTriado.hidden = false;
+      optTriado.disabled = false;
+    }
+  } else if(optTriado){
+    optTriado.remove();
+  }
   // Opção "Cancelar" visível apenas para admin
   const optCanc = document.getElementById('mfin-opt-cancelado');
   if(optCanc) optCanc.style.display = (currentUser && currentUser.isAdmin) ? '' : 'none';
@@ -5826,6 +5868,7 @@ async function confirmarFin(){
   if(res==='cancelado'&&!motivo){ document.getElementById('mfin-motivo-cancelado').focus(); alert('Informe o motivo do cancelamento.'); return; }
   if(res==='cancelado'&&!(currentUser&&currentUser.isAdmin)){ alert('Apenas administradores podem cancelar um SELB.'); return; }
   const s=getS(actionUid); const u=users.find(x=>x.id===actionUid);
+  if(res==='triado_ag_pecas'&&(!u||u.sector!=='COMPLEXA')){ alert('A opção "TRIADO AG. PEÇAS" está disponível apenas para o setor COMPLEXA.'); return; }
   // ── Captura o SELB atual ANTES de qualquer await (evita race condition com listener Supabase) ──
   const selbAtualSnapshot = s.selb;
   // ── FluxoLAB: bolsão de destino escolhido manualmente pelo usuário (quando aplicável) ──
@@ -5847,8 +5890,8 @@ async function confirmarFin(){
       return;
     }
   }
-  // ── Anti-duplicata: bloqueia "Aguardando Peças" se SELB já está em Máquinas A ──
-  if(res === 'aguardando'){
+  // ── Anti-duplicata: bloqueia "Aguardando Peças" / "TRIADO AG. PEÇAS" se SELB já está em Máquinas A ──
+  if(res === 'aguardando' || res === 'triado_ag_pecas'){
     const selbAtual = selbAtualSnapshot;
     const emMaquinaA = Object.values(_maquinasA).find(m => m.selb === selbAtual && m.status === 'ativa');
     if(emMaquinaA){
@@ -5952,9 +5995,9 @@ async function confirmarFin(){
     }
   }
 
-  // ── Se finalizado como aprovado, resolve qualquer pendência de 'aguardando peça' deste SELB ──
+  // ── Se finalizado como aprovado, resolve qualquer pendência de 'aguardando peça' ou 'triado_ag_pecas' deste SELB ──
   if(res === 'ok' && h && h.selb){
-    const pendingPeca = history.filter(x => x.selb === h.selb && x.status === 'aguardando');
+    const pendingPeca = history.filter(x => x.selb === h.selb && (x.status === 'aguardando' || x.status === 'triado_ag_pecas'));
     for(const p of pendingPeca){
       p.status = 'Retomada A.G';
       await dbUpdateHistory(p._docId, p._dateKey, { status: 'Retomada A.G' }).catch(()=>{});
@@ -6037,6 +6080,9 @@ async function confirmarFin(){
   }
 
   renderCard(actionUid); closeModal('modal-finish'); updateSummary();
+  if((res === 'aguardando' || res === 'triado_ag_pecas') && document.getElementById('view-pecas')?.classList.contains('active') && typeof renderPecasView === 'function'){
+    renderPecasView();
+  }
   // FluxoLAB: ao finalizar, move o SELB conforme fluxo definido em _fluxolabDestinoFinal.
   const selbParaMover = (h && h.selb) ? h.selb : selbAtualSnapshot;
   const solicitacaoPecas = selbParaMover ? Object.values(_solicitacoesPecas || {})
@@ -6253,7 +6299,7 @@ function updateSummary(){
   const uniqueRep   = new Set(srcRep.filter(h => h.selb).map(h => String(h.selb).trim().toUpperCase())).size   + srcRep.filter(h => !h.selb).length;
   const uniqueScrap = new Set(srcScrap.filter(h => h.selb).map(h => String(h.selb).trim().toUpperCase())).size + srcScrap.filter(h => !h.selb).length;
 
-  const srcAg     = history.filter(h => h.status === 'aguardando');
+  const srcAg     = history.filter(h => h.status === 'aguardando' || h.status === 'triado_ag_pecas');
   const pecasCount = new Set(srcAg.filter(h => h.selb).map(h => String(h.selb).trim().toUpperCase())).size + srcAg.filter(h => !h.selb).length;
   
   const elRun   = document.getElementById('s-run');
@@ -6973,23 +7019,23 @@ async function renderPecasView(){
 
   // Converte dateKey (Mon_May_22_2026) para ISO para comparação
   function dkToIso(dk){
+    if(!dk) return '';
     try { return new Date(dk.replace(/_/g,' ')).toISOString().slice(0,10); } catch(e){ return ''; }
   }
-
-  const allAguardando = history.filter(h => {
-    if(h.status !== 'aguardando') return false;
-    const iso = dkToIso(h._dateKey||'');
-    if(!iso) return false;
-    return iso >= fromIso && iso <= toIso;
-  });
-  const filtered = allAguardando.filter(h => !q || h.selb.includes(q) || h.name.toUpperCase().includes(q));
-
-  if(!filtered.length){
-    tbody.innerHTML = `<tr><td colspan="10" class="empty">Nenhum SELB aguardando peça.</td></tr>`;
-    return;
+  function _inDateRange(h){
+    const isoStart = dkToIso(h._dateKey || '');
+    const isoEnd   = dkToIso(h.endDateKey || '') || (h.endEpoch ? new Date(h.endEpoch).toISOString().slice(0,10) : '');
+    return !!(
+      (isoStart && isoStart >= fromIso && isoStart <= toIso) ||
+      (isoEnd   && isoEnd   >= fromIso && isoEnd   <= toIso)
+    );
   }
+  const _matchQ = h => !q
+    || (h.selb||'').toUpperCase().includes(q)
+    || (h.name||'').toUpperCase().includes(q)
+    || (h.equipamento||'').toUpperCase().includes(q);
 
-  tbody.innerHTML = filtered.map(h => {
+  function _renderPecaRow(h){
     // ── Checkbox "já solicitei" por SELB ──
     const solKey = 'selb_solicitado_' + h.selb;
     let jaSolicitado = false;
@@ -7008,22 +7054,27 @@ async function renderPecasView(){
         }).join('')
       : '<span style="color:var(--muted);font-size:11px">—</span>';
 
+    const selbEsc = (h.selb||'').replace(/'/g, "\\'");
+    const equipEsc = (h.equipamento||'').replace(/'/g, "\\'");
+    const sectorEsc = (h.sector||'').replace(/'/g, "\\'");
+    const dkDisplay = (h._dateKey || '').replace(/_/g,'/');
+
     return `
-    <tr style="${jaSolicitado ? 'opacity:0.5;' : ''}">
+    <tr data-row-selb="${esc(h.selb||'')}" style="${jaSolicitado ? 'opacity:0.5;' : ''}">
       <td style="text-align:center;width:44px">
         <label title="${jaSolicitado ? 'Solicitado!' : 'Marcar como solicitado'}" style="cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px;user-select:none">
           <input type="checkbox" ${jaSolicitado ? 'checked' : ''}
-            onchange="toggleSelbSolicitado('${h.selb}', this)"
+            onchange="toggleSelbSolicitado('${selbEsc}', this)"
             style="width:18px;height:18px;border-radius:5px;${chkStyle}appearance:none;-webkit-appearance:none;cursor:pointer;transition:all .15s">
           <span style="font-size:9px;color:var(--muted);font-weight:600;letter-spacing:.02em">${jaSolicitado ? 'FEITO' : 'PEDIDO?'}</span>
         </label>
       </td>
-      <td style="font-family:var(--mono);font-weight:600;color:var(--accent)">${h.selb}</td>
-      <td style="font-size:12px;color:var(--muted)">${h.equipamento || '—'}</td>
-      <td>${h.name}</td>
-      <td>${h.sector}</td>
-      <td style="font-family:var(--mono);font-size:12px">${h._dateKey.replace(/_/g,'/')} - ${h.start}</td>
-      <td style="font-family:var(--mono);font-size:12px">${h.duracao || '—'}</td>
+      <td style="font-family:var(--mono);font-weight:600;color:var(--accent)">${esc(h.selb||'—')}</td>
+      <td style="font-size:12px;color:var(--muted)">${esc(h.equipamento || '—')}</td>
+      <td>${esc(h.name || '—')}</td>
+      <td>${esc(h.sector || '—')}</td>
+      <td style="font-family:var(--mono);font-size:12px">${dkDisplay} - ${esc(h.start || '—')}</td>
+      <td style="font-family:var(--mono);font-size:12px">${esc(h.duracao || '—')}</td>
       <td style="font-size:11px;color:var(--muted);max-width:160px">${esc(h.comentario || h.motivo || '—')}</td>
       <td>${pecasCellHtml}</td>
       <td>
@@ -7031,16 +7082,44 @@ async function renderPecasView(){
           <button class="btn bp" style="font-size:11px;padding:6px 12px"
             onclick="liberarPeca('${h._docId}','${h._dateKey}')">✅ Aprovar / Liberar</button>
           <button style="background:rgba(232,121,249,.12);border:1px solid rgba(232,121,249,.4);border-radius:8px;color:#e879f9;font-family:var(--font);font-size:11px;font-weight:700;padding:5px 10px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:4px"
-            onclick="imprimirEtiquetaAguardandoPecas('${(h.selb||'').replace(/'/g, "\\'")}')"
+            onclick="imprimirEtiquetaAguardandoPecas('${selbEsc}')"
             title="Imprimir etiqueta com as peças solicitadas deste SELB">🏷️ Etiqueta</button>
           ${(currentUser && currentUser.isAdmin) ? `
           <button style="background:rgba(79,142,247,.1);border:1px solid rgba(79,142,247,.3);border-radius:8px;color:var(--accent);font-family:var(--font);font-size:11px;font-weight:600;padding:5px 10px;cursor:pointer;white-space:nowrap"
-            onclick="admMoverParaMaquinaA('${h._docId}','${h._dateKey}','${h.selb}','${(h.equipamento||'').replace(/\'\'/g,"\\'")}','${(h.sector||'').replace(/\'\'/g,"\\'")}')">🅰️ → Máquinas A</button>
+            onclick="admMoverParaMaquinaA('${h._docId}','${h._dateKey}','${selbEsc}','${equipEsc}','${sectorEsc}')">🅰️ → Máquinas A</button>
           ` : ''}
         </div>
       </td>
     </tr>`;
-  }).join('');
+  }
+
+  // ── Sub-aba: EQUIPAMENTOS TRIADOS AGUARDANDO PEÇAS (Complexa) ──
+  const triadosBody  = document.getElementById('pecas-triados-lista');
+  const triadosCount = document.getElementById('pecas-triados-count');
+  const allTriados = history.filter(h => h.status === 'triado_ag_pecas' && _inDateRange(h));
+  const filteredTriados = allTriados
+    .filter(_matchQ)
+    .sort((a, b) => (b.endEpoch || b.startEpoch || 0) - (a.endEpoch || a.startEpoch || 0));
+  if(triadosCount) triadosCount.textContent = filteredTriados.length;
+  if(triadosBody){
+    if(!filteredTriados.length){
+      triadosBody.innerHTML = `<tr><td colspan="10" class="empty">Nenhum equipamento triado aguardando peças.</td></tr>`;
+    } else {
+      triadosBody.innerHTML = filteredTriados.map(_renderPecaRow).join('');
+    }
+  }
+
+  // ── Lista principal: SELBs Aguardando Peças ──
+  const allAguardando = history.filter(h => h.status === 'aguardando' && _inDateRange(h));
+  const filtered = allAguardando.filter(_matchQ);
+  const listaCount = document.getElementById('pecas-lista-count');
+  if(listaCount) listaCount.textContent = filtered.length || '';
+
+  if(!filtered.length){
+    tbody.innerHTML = `<tr><td colspan="10" class="empty">Nenhum SELB aguardando peça.</td></tr>`;
+  } else {
+    tbody.innerHTML = filtered.map(_renderPecaRow).join('');
+  }
 
   // ── Card de SELBs sem confirmação de PEDIDO ──
   const pendBox   = document.getElementById('pecas-pendentes-pedido');
@@ -7663,7 +7742,7 @@ async function startSolicitacoesPecasListener(){
              // (o _historyListener preenche _historyStateForPrinting usando _docId do histórico)
              let lastStateStr = null;
              // _history armazena os records globais, podemos checar lá também
-             const selbHist = typeof history !== 'undefined' ? history.find(h => h.selb === _novaPeca.selb && (h.status === 'aguardando' || h.automatico === false)) : null;
+             const selbHist = typeof history !== 'undefined' ? history.find(h => h.selb === _novaPeca.selb && (h.status === 'aguardando' || h.status === 'triado_ag_pecas' || h.automatico === false)) : null;
              if (selbHist) {
                if (typeof window._triggerPrintForSelb === 'function') window._triggerPrintForSelb(_novaPeca.selb);
              }
@@ -9571,7 +9650,7 @@ function renderConsulta(){
   const thEdit = document.getElementById('consulta-th-edit');
   const thReprovador = document.getElementById('consulta-th-reprovador');
   const temReprovados = src.some(h => h.status === 'rep' && h._reprovadoPor);
-  const temAguardando = src.some(h => h.status === 'aguardando');
+  const temAguardando = src.some(h => h.status === 'aguardando' || h.status === 'triado_ag_pecas');
   const mostrarAcaoCol = podeReprovar || temAguardando;
   if(thAcao) thAcao.style.display = mostrarAcaoCol ? '' : 'none';
   if(thEdit) thEdit.style.display = isAdmin ? '' : 'none';
@@ -9617,15 +9696,15 @@ function renderConsulta(){
     return;
   }
 
-  const bm={ok:'bok',rep:'brep',running:'brun',scrap:'bscr',aguardando:'bpec',cancelado:'brep',closed_stale:'brun'};
-  const lm={ok:'Aprovado',rep:'Reprovado',running:'Em andamento',scrap:'SCRAP',aguardando:'Aguardando Peça',cancelado:'Cancelado',closed_stale:'—'};
+  const bm={ok:'bok',rep:'brep',running:'brun',scrap:'bscr',aguardando:'bpec',triado_ag_pecas:'btri',cancelado:'brep',closed_stale:'brun'};
+  const lm={ok:'Aprovado',rep:'Reprovado',running:'Em andamento',scrap:'SCRAP',aguardando:'Aguardando Peça',triado_ag_pecas:'Triado Ag. Peças',cancelado:'Cancelado',closed_stale:'—'};
 
   tbody.innerHTML=[...fl].map(h=>{
     // Coluna Ação (reprovar) — admin e qualidade
     let acaoTd = '';
     if(mostrarAcaoCol){
       let innerBtn = '';
-      if(h.status === 'aguardando') {
+      if(h.status === 'aguardando' || h.status === 'triado_ag_pecas') {
         innerBtn += `<button class="btn bd" style="font-size:11px;padding:5px 10px;white-space:nowrap;margin-right:4px;color:#22d3ee;border-color:rgba(34,211,238,0.3)" onclick="window.imprimirPecasConsulta('${h.selb}', '${(h.equipamento||'').replace(/'/g,"\\'")}', '${h.sector}', '${(h.name||'').replace(/'/g,"\\'")}', ${h.startEpoch||0}, ${h.endEpoch||0})">🖨️ Etiqueta</button>`;
       }
       if(podeReprovar){
@@ -10000,7 +10079,7 @@ function abrirEdicaoStatus(docId, dateKey){
   document.getElementById('medit-comentario').value= rec?.comentario || '';
 
   const sel = document.getElementById('medit-status');
-  sel.value = (_editStatus && ['ok','rep','scrap','cancelado','aguardando','maquina_a'].includes(_editStatus)) ? _editStatus : 'ok';
+  sel.value = (_editStatus && ['ok','rep','scrap','cancelado','aguardando','triado_ag_pecas','maquina_a'].includes(_editStatus)) ? _editStatus : 'ok';
 
   const contarCardEl = document.getElementById('medit-contar-card');
   if(contarCardEl){
@@ -10067,9 +10146,9 @@ async function confirmarEdicaoStatus(){
   const setorRec = originalRec ? originalRec.sector : '—';
   const todayDk  = new Date().toDateString().replace(/ /g,'_');
 
-  let finalEnd = novoEnd || ((querContarNoCard || novoStatus === 'aguardando') ? (originalRec?.end || new Date().toLocaleTimeString('pt-BR')) : null);
+  let finalEnd = novoEnd || ((querContarNoCard || novoStatus === 'aguardando' || novoStatus === 'triado_ag_pecas') ? (originalRec?.end || new Date().toLocaleTimeString('pt-BR')) : null);
   let finalDuracao = novoDuracao || null;
-  if(!finalDuracao && (novoStatus === 'ok' || novoStatus === 'aguardando') && (novoStart || originalRec?.start) && finalEnd){
+  if(!finalDuracao && (novoStatus === 'ok' || novoStatus === 'aguardando' || novoStatus === 'triado_ag_pecas') && (novoStart || originalRec?.start) && finalEnd){
     const calcD = calcDuracaoExibir({
       ...(originalRec || {}),
       start: novoStart || originalRec?.start,
@@ -10104,7 +10183,7 @@ async function confirmarEdicaoStatus(){
   } else {
     patch.contarNoCard    = false;
     patch.contarNoCardDia = null;
-    if(novoStatus === 'aguardando'){
+    if(novoStatus === 'aguardando' || novoStatus === 'triado_ag_pecas'){
       patch.endDateKey = originalRec?.endDateKey || todayDk;
       patch.endEpoch   = originalRec?.endEpoch || Date.now();
     }
@@ -10140,6 +10219,12 @@ async function confirmarEdicaoStatus(){
       fluxolabFinalizarSelb(novoSelb, setorRec, 'aguardando').catch(e =>
         console.warn('[FluxoLAB] Erro ao mover para Gaiola Ag. peças:', e));
     }
+  } else if (novoStatus === 'triado_ag_pecas' && _editStatus !== 'triado_ag_pecas') {
+    logMovimentacao = 'Alterado para TRIADO AG. PEÇAS via Edição de Status';
+    if (typeof fluxolabFinalizarSelb === 'function') {
+      fluxolabFinalizarSelb(novoSelb, setorRec, 'triado_ag_pecas').catch(e =>
+        console.warn('[FluxoLAB] Erro ao mover para Gaiola Ag. peças (Triado):', e));
+    }
   }
 
   try {
@@ -10167,7 +10252,7 @@ async function confirmarEdicaoStatus(){
     let hIdx = history.findIndex(r => r._docId === _editDocId);
     if(hIdx !== -1){
       history[hIdx] = { ...history[hIdx], ...patch };
-    } else if(originalRec && (querContarNoCard || patch.status === 'aguardando' || _editDateKey === todayDk)){
+    } else if(originalRec && (querContarNoCard || patch.status === 'aguardando' || patch.status === 'triado_ag_pecas' || _editDateKey === todayDk)){
       const inserted = { ...originalRec, ...patch, _docId: _editDocId, _dateKey: _editDateKey || originalRec._dateKey || todayDk };
       history.unshift(inserted);
       hIdx = 0;
@@ -10240,8 +10325,9 @@ async function confirmarEdicaoStatus(){
 
     // ── Redireciona para a aba correspondente ao novo status ──
     const destinos = {
-      'aguardando': { tab: 'pecas',       render: renderPecasView      },
-      'maquina_a':  { tab: 'maquinas-a',  render: renderMaquinasAView  },
+      'aguardando':      { tab: 'pecas',       render: renderPecasView      },
+      'triado_ag_pecas': { tab: 'pecas',       render: renderPecasView      },
+      'maquina_a':       { tab: 'maquinas-a',  render: renderMaquinasAView  },
       'scrap':      { tab: 'consulta',    render: renderConsulta       },
       'rep':        { tab: 'consulta',    render: renderConsulta       },
       'cancelado':  { tab: 'consulta',    render: renderConsulta       },
@@ -16600,7 +16686,7 @@ function renderRelatorios(){
     const eff       = _baseSec > 0 ? Math.min(100, Math.round((activeSec/_baseSec)*100)) : 0;
     // Dias únicos em que o usuário teve ao menos 1 registro aprovado ou aguardando peça
     const diasTrab  = new Set(
-      src.filter(h => h.uid === u.id && ['ok','aguardando'].includes(h.status))
+      src.filter(h => h.uid === u.id && ['ok','aguardando','triado_ag_pecas'].includes(h.status))
          .map(h => h._dateKey)
     ).size;
     // Aprovadas por dia (com ou sem deduplicação conforme período)
@@ -19206,6 +19292,7 @@ function renderRpBody(recs){
     rep:'<span class="badge brep">Reprovado</span>', 
     scrap:'<span class="badge bscr">SCRAP</span>', 
     aguardando:'<span class="badge bpec">Aguard. Peça</span>',
+    triado_ag_pecas:'<span class="badge btri">Triado Ag. Peças</span>',
     cancelado:'<span class="badge" style="background:rgba(122,131,160,.15);color:var(--muted)">Cancelado</span>'
   };
   tbody.innerHTML = recs.map((r,i)=>{
@@ -19859,7 +19946,7 @@ async function salvarMaquinaA(){
   if(existente){ errEl.textContent = 'Este SELB já está registrado como Máquina A.'; return; }
 
   // Anti-duplicata: verifica se já existe em Aguardando Peças
-  const emPecas = history.find(h => h.selb === selb && h.status === 'aguardando');
+  const emPecas = history.find(h => h.selb === selb && (h.status === 'aguardando' || h.status === 'triado_ag_pecas'));
   if(emPecas){
     errEl.textContent = 'Este SELB já está na aba "Aguardando Peças". Remova-o de lá antes de registrar como Máquina A.';
     return;
@@ -20223,7 +20310,7 @@ async function imprimirEtiquetaAguardandoPecas(selb) {
 
   if (!pcs.length) {
     var h = (typeof history !== 'undefined' ? history : []).find(function(r){
-      return r && r.selb === selbUp && r.status === 'aguardando';
+      return r && r.selb === selbUp && (r.status === 'aguardando' || r.status === 'triado_ag_pecas');
     });
     var mA = (typeof _maquinasA !== 'undefined' ? Object.values(_maquinasA || {}) : []).find(function(r){
       return r && (r.selb || '').toUpperCase().trim() === selbUp;
@@ -20323,7 +20410,7 @@ async function salvarEdicaoMaquinaA(){
 async function admMoverParaPecas(id, selb){
   if(!currentUser || !currentUser.isAdmin){ return; }
   // Verifica se já existe em Aguardando Peças
-  const emPecas = history.find(h => h.selb === selb && h.status === 'aguardando');
+  const emPecas = history.find(h => h.selb === selb && (h.status === 'aguardando' || h.status === 'triado_ag_pecas'));
   if(emPecas){
     alert('Este SELB já está em "Aguardando Peças".');
     return;
@@ -24327,8 +24414,8 @@ async function qualRenderHistoricoSelb(q){
   const isAdmin = currentUser && currentUser.isAdmin;
   const podeReprovar = currentUser && (isAdmin || (!currentUser.isAdmin && currentUser.sector === 'QUALIDADE'));
   const setoresReprovaveis = ['MONTAGEM', 'LIMPEZA', 'COMPLEXA', 'ELETRÔNICA'];
-  const bm = { ok:'bok', rep:'brep', running:'brun', scrap:'bscr', aguardando:'bpec', cancelado:'brep' };
-  const lm = { ok:'Aprovado', rep:'Reprovado', running:'Em andamento', scrap:'SCRAP', aguardando:'Aguardando Peça', cancelado:'Cancelado' };
+  const bm = { ok:'bok', rep:'brep', running:'brun', scrap:'bscr', aguardando:'bpec', triado_ag_pecas:'btri', cancelado:'brep' };
+  const lm = { ok:'Aprovado', rep:'Reprovado', running:'Em andamento', scrap:'SCRAP', aguardando:'Aguardando Peça', triado_ag_pecas:'Triado Ag. Peças', cancelado:'Cancelado' };
 
   const ordenados = registros.slice().sort((a, b) => (b.endEpoch || b.startEpoch || 0) - (a.endEpoch || a.startEpoch || 0));
   const selbExibido = ordenados.find(h => h.selb)?.selb || q;
@@ -27872,7 +27959,7 @@ function _fluxolabDestinoFinal(sector, res, u){
     if(sector === 'DESMEMBRAMENTO') return null;
     return 'SCRAP';
   }
-  if(res === 'aguardando') return 'GAIOLA_AG_PECAS'; // fallback — normalmente há escolha explícita (ver fluxolabOpcoesDestino)
+  if(res === 'aguardando' || res === 'triado_ag_pecas') return 'GAIOLA_AG_PECAS'; // fallback — normalmente há escolha explícita (ver fluxolabOpcoesDestino)
   if(res !== 'ok')    return null; // rep, cancelado, etc — apenas remove
   if(sector === 'LIMPEZA')    return '__MANTER__'; // permanece na própria linha até a Montagem iniciar
   if(sector === 'MONTAGEM'){
@@ -27926,8 +28013,8 @@ function fluxolabOpcoesDestino(sector, res, u, selbCode){
       { value: 'GAIOLA_LAB', label: '🪣 Gaiola LAB' },
     ];
   }
-  // ── Regra geral: qualquer outro setor marcando "Aguardando Peça" ──
-  if(res === 'aguardando'){
+  // ── Regra geral: qualquer outro setor marcando "Aguardando Peça" ou Complexa marcando "TRIADO AG. PEÇAS" ──
+  if(res === 'aguardando' || res === 'triado_ag_pecas'){
     const atual = (selbCode && typeof _fmovGetBolsaoAtual === 'function') ? _fmovGetBolsaoAtual(selbCode) : null;
     const atualMeta = atual ? FLUXOLAB_BOLSOES.find(b => b.key === atual) : null;
     const proprioKey = atual || FLUXOLAB_SECTOR_BOLSAO[sector] || 'GAIOLA_AG_PECAS';
@@ -34831,10 +34918,11 @@ if (typeof window.togglePecasSection !== 'function') {
   window.togglePecasSection = function(bodyId) {
     var body = document.getElementById(bodyId);
     var btnMap = {
-      'pecas-sol-body':   'btn-toggle-pecas-sol',
-      'pecas-etq-body':   'btn-toggle-pecas-etq',
-      'pecas-pend-body':  'btn-toggle-pecas-pend',
-      'pecas-lista-body': 'btn-toggle-pecas-lista',
+      'pecas-sol-body':     'btn-toggle-pecas-sol',
+      'pecas-triados-body': 'btn-toggle-pecas-triados',
+      'pecas-etq-body':     'btn-toggle-pecas-etq',
+      'pecas-pend-body':    'btn-toggle-pecas-pend',
+      'pecas-lista-body':   'btn-toggle-pecas-lista',
     };
     var btn = document.getElementById(btnMap[bodyId]);
     if (!body) return;
@@ -34852,12 +34940,13 @@ if (typeof window.togglePecasSection !== 'function') {
 
   // Restaura estados salvos ao carregar a página
   (function restorePecasSectionsGlobal(){
-    var ids = ['pecas-sol-body','pecas-etq-body','pecas-pend-body','pecas-lista-body'];
+    var ids = ['pecas-sol-body','pecas-triados-body','pecas-etq-body','pecas-pend-body','pecas-lista-body'];
     var btnMap = {
-      'pecas-sol-body':   'btn-toggle-pecas-sol',
-      'pecas-etq-body':   'btn-toggle-pecas-etq',
-      'pecas-pend-body':  'btn-toggle-pecas-pend',
-      'pecas-lista-body': 'btn-toggle-pecas-lista',
+      'pecas-sol-body':     'btn-toggle-pecas-sol',
+      'pecas-triados-body': 'btn-toggle-pecas-triados',
+      'pecas-etq-body':     'btn-toggle-pecas-etq',
+      'pecas-pend-body':    'btn-toggle-pecas-pend',
+      'pecas-lista-body':   'btn-toggle-pecas-lista',
     };
     function restore() {
       ids.forEach(function(id) {
@@ -38307,12 +38396,26 @@ window._copiarSelb = function (selb, btn) {
     if(!tbody) return;
     _aplicando = true;
     try {
-      // 1. Mapa de SELBs já presentes (não duplicar)
+      // 1. Mapa de SELBs já presentes (não duplicar — inclui triados aguardando peças)
       var presentes = Object.create(null);
       Array.prototype.forEach.call(tbody.querySelectorAll('tr'), function(tr){
         var s = _selbDaLinha(tr);
         if(s) presentes[s.toUpperCase()] = true;
       });
+      var triadosBodyEl = document.getElementById('pecas-triados-lista');
+      if(triadosBodyEl){
+        Array.prototype.forEach.call(triadosBodyEl.querySelectorAll('tr'), function(tr){
+          var s = _selbDaLinha(tr);
+          if(s) presentes[s.toUpperCase()] = true;
+        });
+      }
+      if(typeof history !== 'undefined' && Array.isArray(history)){
+        history.forEach(function(h){
+          if(h && h.status === 'triado_ag_pecas' && h.selb){
+            presentes[String(h.selb).trim().toUpperCase()] = true;
+          }
+        });
+      }
 
       // 2. Sintetiza linhas a partir de _solicitacoesPecas (TODOS os registros
       //    no intervalo de datas atual — pendentes E entregues)
