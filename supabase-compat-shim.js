@@ -290,6 +290,9 @@ function createSupabaseCompatShim(supa) {
     if (filters) for (const f of filters) q = q.eq(f.field, f.value);
     if (!isCollection) {
       const { data } = await q.eq('id', id).maybeSingle();
+      if (cfg.table === 'history' && data && data.raw && data.raw.uid) {
+        _rememberHistoryUid(id, data.raw.uid);
+      }
       return data ? data.raw : null;
     }
     if (cfg.table === 'fluxolab_log' && (!filters || !filters.length)) {
@@ -298,7 +301,12 @@ function createSupabaseCompatShim(supa) {
     const { data } = await q;
     if (!data || !data.length) return null;
     const out = {};
-    for (const row of data) out[row.id] = row.raw;
+    for (const row of data) {
+      out[row.id] = row.raw;
+      if (cfg.table === 'history' && row.raw && row.raw.uid) {
+        _rememberHistoryUid(row.id, row.raw.uid);
+      }
+    }
     return out;
   }
 
@@ -325,6 +333,9 @@ function createSupabaseCompatShim(supa) {
       pubRow(cfg.table, id, dateKey, 'del');
       return;
     }
+    if (cfg.table === 'history' && value && typeof value === 'object' && value.uid) {
+      _rememberHistoryUid(id, value.uid);
+    }
     const row = { id, raw: value, ...mirrorCols(cfg.table, value) };
     if (dateKey) row.date_key = dateKey;
     const { error } = await supa.from(cfg.table).upsert(row, { onConflict: 'id' });
@@ -341,6 +352,11 @@ function createSupabaseCompatShim(supa) {
     await delQ;
     const entries = Object.entries(value || {});
     if (!entries.length) return;
+    if (cfg.table === 'history') {
+      for (const [cid, v] of entries) {
+        if (v && typeof v === 'object' && v.uid) _rememberHistoryUid(cid, v.uid);
+      }
+    }
     const rows = entries.map(([cid, v]) => ({ id: cid, raw: v, ...(dateKey ? { date_key: dateKey } : {}), ...mirrorCols(cfg.table, v) }));
     await supa.from(cfg.table).upsert(rows, { onConflict: 'id' });
     pubRowsReload(cfg.table, dateKey);
@@ -419,6 +435,7 @@ function createSupabaseCompatShim(supa) {
     const { dateKey, id, isCollection } = resolveRows(cfg, p);
     if (!isCollection) {
       if (!patch || typeof patch !== 'object' || !Object.keys(patch).length) return;
+      if (cfg.table === 'history' && patch.uid) _rememberHistoryUid(id, patch.uid);
       const bucketKey = cfg.table + '|' + (dateKey || '') + '|' + id;
       let bucket = _pendingPatches.get(bucketKey);
       if (!bucket) {
@@ -450,6 +467,9 @@ function createSupabaseCompatShim(supa) {
       if (val === null || val === undefined) {
         toDelete.push(childId);
       } else {
+        if (cfg.table === 'history' && val && typeof val === 'object' && val.uid) {
+          _rememberHistoryUid(childId, val.uid);
+        }
         const row = { id: childId, raw: val, ...mirrorCols(cfg.table, val) };
         if (dateKey) row.date_key = dateKey;
         toUpsert.push(row);
@@ -468,18 +488,12 @@ function createSupabaseCompatShim(supa) {
         if (upErr) throw upErr;
       }
     }
-    // Atualiza o cache local imediatamente e notifica outras abas/clientes via bus
-    _busDispatch({ k: 'rows-batch', t: cfg.table, dk: dateKey || null, patch: patch });
+    // Atualiza o cache local imediatamente e notifica outras abas/clientes via bus segmentado
+    const batchEv = { k: 'rows-batch', t: cfg.table, dk: dateKey || null, patch: patch };
+    _busDispatch(batchEv);
     if (!USE_PG_CHANGES) {
-      try {
-        const ch = _busEnsure();
-        const reloadEv = { k: 'rows-reload', t: cfg.table, dk: dateKey || null };
-        if (_busJoined && ch) ch.send({ type: 'broadcast', event: 'mut', payload: reloadEv });
-        else {
-          if (_busOutbox.length > 100) _busOutbox.shift();
-          _busOutbox.push(reloadEv);
-        }
-      } catch (e) {}
+      const reloadEv = { k: 'rows-reload', t: cfg.table, dk: dateKey || null };
+      _busSendRemote(reloadEv, _topicsForEvent(batchEv));
     }
   }
 
@@ -504,25 +518,133 @@ function createSupabaseCompatShim(supa) {
   const _listeners = new Map();
 
   // ══════════════════════════════════════════════════════════════════
-  // OTIMIZAÇÃO D: BUS DE BROADCAST (substitui postgres_changes)
+  // OTIMIZAÇÃO D+: BUS DE BROADCAST SEGMENTADO POR TÓPICO
   // ------------------------------------------------------------------
-  // postgres_changes entrega TODA escrita da tabela para TODO cliente
-  // com o canal aberto — o custo é (escritas × clientes) e não dá para
-  // filtrar de verdade nas raízes sem coluna de filtro (operadores,
-  // history sem date_key, logs...).
+  // Antes, todos os clientes (~55 abas) assinavam um único canal global
+  // ('shim_bus') — cada escrita em fluxolab, fluxolab_log, checklists,
+  // operadores ou history era entregue para TODOS os ~49 operadores
+  // comuns que nem usam essas telas (custo = 1 + N por mensagem).
   //
-  // Como 100% das escritas passam por este shim, publicamos o delta
-  // num ÚNICO canal de broadcast por cliente ('shim_bus'). Resultado:
-  //  • 1 canal Realtime por sessão (em vez de 6-8 multiplexados / 18-20 antes);
-  //  • mensagens só em escrita real, com o delta já pronto (sem refetch);
-  //  • fan-out local imediato para os listeners da própria aba.
+  // Agora o bus é segmentado por escopo:
+  //  • 'shim_dash'      → Admin/PCP/TV (coleções /users e /history/<dk>)
+  //  • 'shim_op_<uid>'  → canal individual do operador (/users/<uid> e
+  //                       /history/<dk> filtrado por uid)
+  //  • 'shim_fluxo'     → quem está com FluxoLAB/Peças/Devoluções aberto
+  //                       (fluxolab, fluxolab_log, checklists, liberados, devolucoes)
+  //  • 'shim_global'    → eventos globais (alarme_global, chat_diario,
+  //                       schedule_override, app_config, face_auth)
+  //
+  // Quando o emissor JÁ está inscrito no tópico destino, envia pelo
+  // WebSocket aberto; quando NÃO está inscrito (ex.: operador avisando
+  // shim_dash ou shim_fluxo, ou Admin avisando shim_op_<uid>), envia
+  // via REST Broadcast (/realtime/v1/api/broadcast) SEM assinar o canal.
   //
   // Rede de segurança para escritas fora do app (SQL editor, jobs):
   // reconciliação periódica (RECONCILE_MS) e ao voltar do modo pausado.
   // Para voltar ao modo antigo: USE_PG_CHANGES = true.
   // ══════════════════════════════════════════════════════════════════
   const USE_PG_CHANGES = false;
-  const BUS_TOPIC = 'shim_bus';
+  const TOPIC_DASH      = 'shim_dash';
+  const TOPIC_FLUXO     = 'shim_fluxo';
+  const TOPIC_GLOBAL    = 'shim_global';
+  const TOPIC_OP_PREFIX = 'shim_op_';
+  function _topicOp(uid) { return TOPIC_OP_PREFIX + String(uid); }
+
+  // Mapa docId -> uid para registros de `history`: permite rotear patches/deletes
+  // feitos pelo Admin em /history/<dk>/<docId> diretamente para shim_op_<uid>
+  // além de shim_dash, sem depender do patch repetir o campo `uid`.
+  const _historyUidByDoc = new Map();
+  const _HISTORY_UID_MAX = 5000;
+  function _rememberHistoryUid(docId, uid) {
+    if (docId == null || docId === '' || uid == null || uid === '') return;
+    const k = String(docId);
+    const v = String(uid);
+    if (_historyUidByDoc.has(k)) {
+      _historyUidByDoc.delete(k);
+    } else if (_historyUidByDoc.size >= _HISTORY_UID_MAX) {
+      const oldest = _historyUidByDoc.keys().next().value;
+      if (oldest !== undefined) _historyUidByDoc.delete(oldest);
+    }
+    _historyUidByDoc.set(k, v);
+  }
+
+  function _topicForRowsSub(cfg, p, filters) {
+    if (cfg.table === 'operadores') {
+      const { id, isCollection } = resolveRows(cfg, p);
+      if (!isCollection && id != null && id !== '') return _topicOp(id);
+      return TOPIC_DASH;
+    }
+    if (cfg.table === 'history') {
+      const uidFilter = filters && filters.find(f => f.field === 'uid' && f.value != null && f.value !== '');
+      if (uidFilter) return _topicOp(uidFilter.value);
+      return TOPIC_DASH;
+    }
+    if (cfg.table === 'fluxolab_log' || cfg.table === 'fluxolab_checklists' || cfg.table === 'devolucoes') {
+      return TOPIC_FLUXO;
+    }
+    return TOPIC_GLOBAL;
+  }
+
+  function _topicForBlobSub(cfg) {
+    if (cfg.blobKey === 'fluxolab' || cfg.blobKey === 'fluxolab_checklist_liberados') {
+      return TOPIC_FLUXO;
+    }
+    return TOPIC_GLOBAL;
+  }
+
+  function _topicsForEvent(ev) {
+    if (!ev) return [];
+    if (ev.k === 'blob' || ev.k === 'blob-patch' || ev.k === 'blob-reload') {
+      if (ev.key === 'fluxolab' || ev.key === 'fluxolab_checklist_liberados') return [TOPIC_FLUXO];
+      return [TOPIC_GLOBAL];
+    }
+    if (ev.k === 'row') {
+      if (ev.t === 'operadores') {
+        return (ev.id != null && ev.id !== '') ? [TOPIC_DASH, _topicOp(ev.id)] : [TOPIC_DASH];
+      }
+      if (ev.t === 'history') {
+        const uid = (ev.raw && ev.raw.uid)
+          || (ev.patch && ev.patch.uid)
+          || ev.uid
+          || (ev.id != null ? _historyUidByDoc.get(String(ev.id)) : null);
+        return uid ? [TOPIC_DASH, _topicOp(uid)] : [TOPIC_DASH];
+      }
+      if (ev.t === 'fluxolab_log' || ev.t === 'fluxolab_checklists' || ev.t === 'devolucoes') {
+        return [TOPIC_FLUXO];
+      }
+      return [TOPIC_GLOBAL];
+    }
+    if (ev.k === 'rows-batch' || ev.k === 'rows-reload') {
+      if (ev.t === 'fluxolab_log' || ev.t === 'fluxolab_checklists' || ev.t === 'devolucoes') {
+        return [TOPIC_FLUXO];
+      }
+      if (ev.t === 'operadores') {
+        if (ev.k === 'rows-batch' && ev.patch && typeof ev.patch === 'object') {
+          const keys = Object.keys(ev.patch);
+          if (keys.length > 0 && keys.length <= 10) {
+            return [TOPIC_DASH, ...keys.map(_topicOp)];
+          }
+        }
+        return [TOPIC_DASH];
+      }
+      if (ev.t === 'history') {
+        if (ev.k === 'rows-batch' && ev.patch && typeof ev.patch === 'object') {
+          const uids = new Set();
+          for (const [cid, val] of Object.entries(ev.patch)) {
+            const u = (val && typeof val === 'object' && val.uid) || _historyUidByDoc.get(String(cid));
+            if (u) uids.add(String(u));
+          }
+          if (uids.size > 0 && uids.size <= 10) {
+            return [TOPIC_DASH, ...Array.from(uids).map(_topicOp)];
+          }
+        }
+        return [TOPIC_DASH];
+      }
+      return [TOPIC_GLOBAL];
+    }
+    return [TOPIC_GLOBAL];
+  }
+
   // Reconciliação periódica (rede de segurança caso um evento Realtime se perca).
   // Era 90s por assinatura; com ~13 assinaturas ativas isso sozinho gerava
   // centenas de requisições por dia em cada aba aberta. 300s + pausa quando a
@@ -533,77 +655,193 @@ function createSupabaseCompatShim(supa) {
   const VIS_RESYNC_MIN_HIDDEN_MS = 300000; // 5 min: Alt+Tab rápido não dispara releitura de todas as tabelas
   let _tabHiddenAt = 0;
 
-  let _bus = null;
-  let _busJoined = false;
-  let _busHadDisconnect = false;
-  let _busReconnectTimer = null;
-  const _busOutbox = [];
-  const _busHandlers = new Set();
+  // Mapa topic -> { topic, ch, joined, hadDisconnect, reconnectTimer, teardownTimer, outbox[], handlers:Set, resyncs:Set }
+  const _topicBuses = new Map();
 
-  function _busEnsure() {
-    if (_bus && (_bus.state === 'joined' || _bus.state === 'joining')) return _bus;
-    if (_bus) {
-      try { supa.removeChannel(_bus); } catch (e) {}
-      _bus = null;
+  function _topicEntry(topic) {
+    let entry = _topicBuses.get(topic);
+    if (!entry) {
+      entry = {
+        topic,
+        ch: null,
+        joined: false,
+        hadDisconnect: false,
+        reconnectTimer: null,
+        teardownTimer: null,
+        outbox: [],
+        handlers: new Set(),
+        resyncs: new Set(),
+      };
+      _topicBuses.set(topic, entry);
     }
-    if (_busReconnectTimer) {
-      clearTimeout(_busReconnectTimer);
-      _busReconnectTimer = null;
-    }
-    _busJoined = false;
-    const ch = supa.channel(BUS_TOPIC, { config: { broadcast: { self: false, ack: false } } })
-      .on('broadcast', { event: 'mut' }, (msg) => _busDispatch(msg && msg.payload))
-      .subscribe((status) => {
-        if (ch !== _bus) return;
-        if (status === 'SUBSCRIBED') {
-          _busJoined = true;
-          while (_busOutbox.length > 0) {
-            const pendingEv = _busOutbox.shift();
-            try { _bus.send({ type: 'broadcast', event: 'mut', payload: pendingEv }); } catch (e) {}
-          }
-          if (_busHadDisconnect) {
-            _busHadDisconnect = false;
-            _staggeredResyncs(_resyncs);
-          }
-        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-          _busJoined = false;
-          _busHadDisconnect = true;
-          if (_bus === ch) {
-            try { supa.removeChannel(ch); } catch (e) {}
-            _bus = null;
-          }
-          if (!_paused && _busHandlers.size > 0 && !_busReconnectTimer) {
-            _busReconnectTimer = setTimeout(() => {
-              _busReconnectTimer = null;
-              if (!_paused && _busHandlers.size > 0) _busEnsure();
-            }, 1500);
-          }
-        }
-      });
-    _bus = ch;
-    return _bus;
+    return entry;
   }
 
-  function _busDispatch(ev) {
-    if (!ev) return;
-    _busHandlers.forEach((h) => {
-      try { h(ev); } catch (e) { console.warn('[shim] bus handler erro:', e); }
+  function _topicDispatch(entry, ev) {
+    if (!entry || !ev) return;
+    entry.handlers.forEach((h) => {
+      try { h(ev); } catch (e) { console.warn('[shim] bus handler erro:', entry.topic, e); }
     });
   }
 
-  function busPublish(ev) {
-    _busDispatch(ev); // fan-out local (broadcast self:false não volta pra origem)
-    if (USE_PG_CHANGES) return;
-    try {
-      const ch = _busEnsure();
-      if (_busJoined && ch) {
-        ch.send({ type: 'broadcast', event: 'mut', payload: ev });
-      } else {
-        if (_busOutbox.length > 100) _busOutbox.shift();
-        _busOutbox.push(ev);
+  function _topicEnsure(entry) {
+    if (!entry) return null;
+    if (entry.ch && (entry.ch.state === 'joined' || entry.ch.state === 'joining')) return entry.ch;
+    if (entry.ch) {
+      const stale = entry.ch;
+      entry.ch = null;
+      try { supa.removeChannel(stale); } catch (e) {}
+    }
+    if (entry.reconnectTimer) {
+      clearTimeout(entry.reconnectTimer);
+      entry.reconnectTimer = null;
+    }
+    entry.joined = false;
+    const ch = supa.channel(entry.topic, { config: { broadcast: { self: false, ack: false } } })
+      .on('broadcast', { event: 'mut' }, (msg) => _topicDispatch(entry, msg && msg.payload));
+    entry.ch = ch;
+    ch.subscribe((status) => {
+      if (ch !== entry.ch) return;
+      if (status === 'SUBSCRIBED') {
+        entry.joined = true;
+        while (entry.outbox.length > 0) {
+          const pendingEv = entry.outbox.shift();
+          try { entry.ch.send({ type: 'broadcast', event: 'mut', payload: pendingEv }); } catch (e) {}
+        }
+        if (entry.hadDisconnect) {
+          entry.hadDisconnect = false;
+          _staggeredResyncs(entry.resyncs, entry.topic);
+        }
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        entry.joined = false;
+        entry.hadDisconnect = true;
+        if (entry.ch === ch) {
+          entry.ch = null;
+          try { supa.removeChannel(ch); } catch (e) {}
+        }
+        if (!_paused && entry.handlers.size > 0 && !entry.reconnectTimer) {
+          entry.reconnectTimer = setTimeout(() => {
+            entry.reconnectTimer = null;
+            if (!_paused && entry.handlers.size > 0) _topicEnsure(entry);
+          }, 1500);
+        }
+      }
+    });
+    return entry.ch;
+  }
+
+  function _getRealtimeRestConfig() {
+    const rtUrl = (supa && supa.realtimeUrl)
+      || (supa && supa.supabaseUrl ? String(supa.supabaseUrl).replace(/\/+$/, '') + '/realtime/v1' : null);
+    const apiKey = (supa && supa.supabaseKey)
+      || (supa && supa.realtime && supa.realtime.apiKey)
+      || (supa && supa.headers && supa.headers.apikey)
+      || null;
+    if (!rtUrl || !apiKey) return null;
+    const endpoint = String(rtUrl).replace(/\/+$/, '') + '/api/broadcast';
+    const headers = {
+      'Content-Type': 'application/json',
+      'apikey': apiKey,
+    };
+    const bearer = (String(apiKey).indexOf('eyJ') === 0)
+      ? apiKey
+      : (supa && supa.realtime && supa.realtime.accessTokenValue) || null;
+    if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
+    const customFetch = (supa && supa.realtime && typeof supa.realtime.fetch === 'function')
+      ? supa.realtime.fetch
+      : null;
+    const doFetch = customFetch
+      ? (url, init) => customFetch.call(typeof globalThis !== 'undefined' ? globalThis : undefined, url, init)
+      : (typeof fetch === 'function' ? (url, init) => fetch(url, init) : null);
+    if (!doFetch) return null;
+    return { endpoint, headers, doFetch };
+  }
+
+  function _httpBroadcast(topics, ev) {
+    if (!topics || !topics.length) return;
+    const restCfg = _getRealtimeRestConfig();
+    if (restCfg) {
+      let body;
+      try {
+        body = JSON.stringify({
+          messages: topics.map(t => ({ topic: t, event: 'mut', payload: ev, private: false })),
+        });
+      } catch (e) {
+        console.warn('[shim] HTTP broadcast serialize erro:', e);
+        return;
+      }
+      Promise.resolve().then(() => restCfg.doFetch(restCfg.endpoint, {
+        method: 'POST',
+        headers: restCfg.headers,
+        body,
+      })).then((res) => {
+        if (res && !res.ok) {
+          console.warn('[shim] HTTP broadcast status:', res.status, topics.join(','));
+        }
+      }).catch((err) => {
+        console.warn('[shim] HTTP broadcast erro:', err && err.message || err);
+      });
+      return;
+    }
+    // Fallback para ambientes/clients sem realtimeUrl/supabaseKey expostos:
+    // usa channel.httpSend() (ou channel.send()) sem .subscribe() e remove logo em seguida.
+    for (const topic of topics) {
+      try {
+        const tmp = supa.channel(topic, { config: { broadcast: { self: false, ack: false } } });
+        const sendProm = (typeof tmp.httpSend === 'function')
+          ? tmp.httpSend('mut', ev)
+          : tmp.send({ type: 'broadcast', event: 'mut', payload: ev });
+        Promise.resolve(sendProm)
+          .catch(() => {})
+          .finally(() => { try { supa.removeChannel(tmp); } catch (e) {} });
+      } catch (e) {
+        console.warn('[shim] fallback HTTP broadcast falhou:', topic, e);
       }
     }
-    catch (e) { console.warn('[shim] bus publish falhou:', e); }
+  }
+
+  function _busDispatch(ev, explicitTopics) {
+    if (!ev) return;
+    const rawTopics = explicitTopics || _topicsForEvent(ev);
+    const seen = new Set();
+    for (const topic of rawTopics) {
+      if (!topic || seen.has(topic)) continue;
+      seen.add(topic);
+      const entry = _topicBuses.get(topic);
+      if (entry && entry.handlers.size > 0) _topicDispatch(entry, ev);
+    }
+  }
+
+  function _busSendRemote(ev, explicitTopics) {
+    if (!ev || USE_PG_CHANGES) return;
+    const rawTopics = explicitTopics || _topicsForEvent(ev);
+    const seen = new Set();
+    const httpTopics = [];
+    for (const topic of rawTopics) {
+      if (!topic || seen.has(topic)) continue;
+      seen.add(topic);
+      try {
+        const entry = _topicBuses.get(topic);
+        if (!_paused && entry && entry.joined && entry.ch) {
+          entry.ch.send({ type: 'broadcast', event: 'mut', payload: ev });
+        } else if (!_paused && entry && entry.handlers.size > 0) {
+          _topicEnsure(entry);
+          if (entry.outbox.length > 100) entry.outbox.shift();
+          entry.outbox.push(ev);
+        } else {
+          httpTopics.push(topic);
+        }
+      } catch (e) {
+        console.warn('[shim] bus publish falhou:', topic, e);
+      }
+    }
+    if (httpTopics.length) _httpBroadcast(httpTopics, ev);
+  }
+
+  function busPublish(ev) {
+    const topics = _topicsForEvent(ev);
+    _busDispatch(ev, topics); // fan-out local (broadcast self:false não volta pra origem)
+    _busSendRemote(ev, topics);
   }
 
   function pubRow(table, id, dateKey, op, extra) {
@@ -647,28 +885,27 @@ function createSupabaseCompatShim(supa) {
     busPublish({ k: 'blob-patch', key: blobKey, path: pathArr || [], patch: patchObj || {} });
   }
 
-  // OTIMIZAÇÃO: derrubar o shim_bus assim que o último handler solta (release)
-  // e reabrir no próximo busSubscribe soava bem em teoria, mas na prática a
-  // navegação entre telas costuma soltar todos os handlers de uma view e
-  // registrar os da próxima poucos milissegundos depois — isso derrubava e
-  // reconectava o canal várias vezes por sessão (visto em produção: 7
-  // reaberturas numa sessão de 50min). Agora damos um respiro de alguns
-  // segundos antes de fechar de verdade; se alguém se inscrever nesse meio
-  // tempo, cancelamos o fechamento e reaproveitamos o canal já conectado.
+  // OTIMIZAÇÃO: derrubar o canal do tópico assim que o último handler solta (release)
+  // e reabrir no próximo busSubscribe causava reconexões desnecessárias na troca de telas.
+  // Damos um respiro por tópico antes de fechar de verdade; se alguém se inscrever nesse
+  // meio tempo, cancelamos o fechamento e reaproveitamos o canal já conectado.
   const BUS_TEARDOWN_GRACE_MS = 8000;
-  let _busTeardownTimer = null;
 
   // ── Helper: dispara resyncs escalonados para evitar request storm ──────
   // Cada fn recebe um delay incremental de STAGGER_MS ± jitter, garantindo
   // que N listeners não disparem todos ao mesmo tempo (N × GET = spike).
   const STAGGER_BASE_MS = 200;  // intervalo base entre cada resync
   const STAGGER_JITTER  = 150;  // jitter aleatório extra por listener
-  let _lastStaggeredResyncTs = 0;
-  function _staggeredResyncs(resyncsSet) {
+  const _lastResyncTsByScope = new Map();
+  function _staggeredResyncs(resyncsSet, scopeKey) {
+    if (!resyncsSet || !resyncsSet.size) return;
+    const scope = scopeKey || 'all';
     const now = Date.now();
-    // Evita disparar 2 rajadas seguidas se múltiplos listeners de visibilitychange reagirem no mesmo retorno
-    if (now - _lastStaggeredResyncTs < 3000) return;
-    _lastStaggeredResyncTs = now;
+    // Evita disparar 2 rajadas seguidas no mesmo escopo (ex: visibilitychange duplo)
+    // sem bloquear o resync independente de outros tópicos reconectando após queda de rede.
+    const prevTs = _lastResyncTsByScope.get(scope) || 0;
+    if (now - prevTs < 3000) return;
+    _lastResyncTsByScope.set(scope, now);
     let delay = 0;
     const keyDelays = new Map();
     resyncsSet.forEach((fn) => {
@@ -685,11 +922,15 @@ function createSupabaseCompatShim(supa) {
     });
   }
 
-  function busSubscribe(handler, resync) {
-    if (_busTeardownTimer) { clearTimeout(_busTeardownTimer); _busTeardownTimer = null; }
-    _busEnsure();
-    _busHandlers.add(handler);
-    if (resync) _resyncs.add(resync);
+  function busSubscribe(topic, handler, resync) {
+    const entry = _topicEntry(topic);
+    if (entry.teardownTimer) { clearTimeout(entry.teardownTimer); entry.teardownTimer = null; }
+    entry.handlers.add(handler);
+    if (resync) {
+      entry.resyncs.add(resync);
+      _resyncs.add(resync);
+    }
+    if (!_paused) _topicEnsure(entry);
     // OTIMIZAÇÃO F: jitter individual por listener — evita que todos os
     // listeners criados no mesmo instante (init do app) disparem juntos
     // a cada RECONCILE_MS (sincronização de phase = rajada periódica).
@@ -716,20 +957,33 @@ function createSupabaseCompatShim(supa) {
         // Só ressincroniza via GET se a aba ficou oculta por pelo menos 5 min
         if (_tabHiddenAt && (Date.now() - _tabHiddenAt >= VIS_RESYNC_MIN_HIDDEN_MS)) {
           _tabHiddenAt = 0;
-          _staggeredResyncs(_resyncs);
+          _staggeredResyncs(_resyncs, 'all');
         }
       });
     }
     return {
       release() {
-        _busHandlers.delete(handler);
-        if (resync) _resyncs.delete(resync);
+        entry.handlers.delete(handler);
+        if (resync) {
+          entry.resyncs.delete(resync);
+          _resyncs.delete(resync);
+        }
         clearInterval(timer);
-        if (_busHandlers.size === 0 && _bus) {
-          if (_busTeardownTimer) clearTimeout(_busTeardownTimer);
-          _busTeardownTimer = setTimeout(() => {
-            _busTeardownTimer = null;
-            if (_busHandlers.size === 0 && _bus) { supa.removeChannel(_bus); _bus = null; }
+        if (entry.handlers.size === 0) {
+          if (entry.reconnectTimer) { clearTimeout(entry.reconnectTimer); entry.reconnectTimer = null; }
+          if (entry.teardownTimer) clearTimeout(entry.teardownTimer);
+          entry.teardownTimer = setTimeout(() => {
+            entry.teardownTimer = null;
+            if (entry.handlers.size === 0) {
+              if (entry.ch) {
+                const oldCh = entry.ch;
+                entry.ch = null;
+                entry.joined = false;
+                try { supa.removeChannel(oldCh); } catch (e) {}
+              }
+              entry.outbox.length = 0;
+              if (_topicBuses.get(topic) === entry) _topicBuses.delete(topic);
+            }
           }, BUS_TEARDOWN_GRACE_MS);
         }
       },
@@ -794,11 +1048,19 @@ function createSupabaseCompatShim(supa) {
   function _pauseAll() {
     if (_paused) return;
     _paused = true;
-    if (_busTeardownTimer) { clearTimeout(_busTeardownTimer); _busTeardownTimer = null; }
     _subs.forEach((entry) => {
       if (entry.channel) { supa.removeChannel(entry.channel); entry.channel = null; }
     });
-    if (_bus) { supa.removeChannel(_bus); _bus = null; }
+    _topicBuses.forEach((entry) => {
+      if (entry.teardownTimer) { clearTimeout(entry.teardownTimer); entry.teardownTimer = null; }
+      if (entry.reconnectTimer) { clearTimeout(entry.reconnectTimer); entry.reconnectTimer = null; }
+      entry.joined = false;
+      if (entry.ch) {
+        const oldCh = entry.ch;
+        entry.ch = null;
+        try { supa.removeChannel(oldCh); } catch (e) {}
+      }
+    });
   }
   function _resumeAll() {
     if (!_paused) return;
@@ -812,11 +1074,14 @@ function createSupabaseCompatShim(supa) {
       if (!entry.hasSub) _blobCache.delete(key);
     });
     _subs.forEach((entry, subKey) => _openChannel(entry, subKey));
-    if (_busHandlers.size) _busEnsure();
+    _topicBuses.forEach((entry, topic) => {
+      if (entry.handlers.size > 0) _topicEnsure(entry);
+      else _topicBuses.delete(topic);
+    });
     // OTIMIZAÇÃO J: escalonar resyncs em vez de disparar todos ao mesmo tempo.
     // Com N clientes voltando de background juntos, isso evita N×M requests
     // simultâneos (o "request storm" que gera os picos de 4k).
-    _staggeredResyncs(_resyncs);
+    _staggeredResyncs(_resyncs, 'all');
   }
 
   if (typeof document !== 'undefined' && document.addEventListener) {
@@ -958,6 +1223,10 @@ function createSupabaseCompatShim(supa) {
           return;
         }
         if (ev.k !== 'row' || !relevant(ev)) return;
+        if (cfg.table === 'history') {
+          if (ev.raw && ev.raw.uid) _rememberHistoryUid(ev.id, ev.raw.uid);
+          else if (ev.patch && ev.patch.uid) _rememberHistoryUid(ev.id, ev.patch.uid);
+        }
         if (isCollection) {
           if (!initialLoaded && ev.op === 'patch') {
             earlyPatches.set(ev.id, Object.assign({}, earlyPatches.get(ev.id) || {}, ev.patch));
@@ -1006,7 +1275,7 @@ function createSupabaseCompatShim(supa) {
     };
 
     if (USE_PG_CHANGES) return sharedSubscribe(pgFilter, onPayload, resync);
-    return busSubscribe(onBus, resync);
+    return busSubscribe(_topicForRowsSub(cfg, p, filters), onBus, resync);
   }
 
   // Para blob (JSON inteiro em fluxolab_state) o payload NEW já traz o JSON
@@ -1057,7 +1326,7 @@ function createSupabaseCompatShim(supa) {
         resync,
       );
     }
-    return busSubscribe(onBus, resync);
+    return busSubscribe(_topicForBlobSub(cfg), onBus, resync);
   }
 
   // ── Objeto "ref" ──────────────────────────────────────────────────
@@ -1341,10 +1610,29 @@ function createSupabaseCompatShim(supa) {
     reloadBlob,
     // Diagnóstico: quantos canais Realtime estão realmente abertos.
     _debugChannels() {
-      return { modo: USE_PG_CHANGES ? 'postgres_changes' : 'broadcast-bus',
-        bus: _bus ? 1 : 0, ouvintesBus: _busHandlers.size,
-        canais: (_bus ? 1 : 0) + _subs.size, pausado: _paused,
-        detalhe: Array.from(_subs.entries()).map(([k, v]) => ({ key: k, ouvintes: v.handlers.size })) };
+      let busCount = 0;
+      let totalHandlers = 0;
+      const topicos = [];
+      _topicBuses.forEach((entry, topic) => {
+        if (entry.ch) busCount++;
+        totalHandlers += entry.handlers.size;
+        topicos.push({
+          topic,
+          aberto: !!entry.ch,
+          conectado: !!entry.joined,
+          ouvintes: entry.handlers.size,
+          fila: entry.outbox.length,
+        });
+      });
+      return {
+        modo: USE_PG_CHANGES ? 'postgres_changes' : 'broadcast-bus-scoped',
+        bus: busCount,
+        ouvintesBus: totalHandlers,
+        canais: busCount + _subs.size,
+        pausado: _paused,
+        topicos,
+        detalhe: Array.from(_subs.entries()).map(([k, v]) => ({ key: k, ouvintes: v.handlers.size })),
+      };
     },
   };
 }

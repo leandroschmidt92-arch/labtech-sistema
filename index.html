@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=22">
+<link rel="stylesheet" href="style.css?v=23">
 <link rel="stylesheet" href="topbar-tabs.css?v=5">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
 <script>if(window.Chart){Chart.defaults.maintainAspectRatio=false;}</script>
@@ -1252,9 +1252,8 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
           <span id="dash-liberadas-total" style="font-family: var(--mono); font-size: 22px; font-weight: 900; color: #10b981; line-height: 1; text-shadow: 0 0 10px rgba(16, 185, 129, 0.45);">0</span>
         </div>
         <div id="dash-liberadas-ritmo-pill" title="Tempo médio para liberar 1 equipamento hoje (Horas líquidas trabalhadas no dia ÷ Quantidade liberada)" style="display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: rgba(56, 189, 248, 0.07); border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 10px;">
-          <span style="font-size: 10px; font-weight: 800; color: #38bdf8; letter-spacing: 0.05em;">⏱️ MÉDIA / LIBERADA</span>
+          <span style="font-size: 10px; font-weight: 800; color: #38bdf8; letter-spacing: 0.05em;">⏱️ LIBERADAS/MIN</span>
           <span id="dash-liberadas-ritmo" style="font-family: var(--mono); font-size: 15px; font-weight: 800; color: #38bdf8;">—</span>
-          <span id="dash-liberadas-horas" style="font-family: var(--mono); font-size: 10.5px; font-weight: 600; color: var(--muted);"></span>
         </div>
         <div id="dash-health-pill" title="Saúde Geral da Equipe (Presença)" style="display: flex; align-items: center; gap: 10px; padding: 5px 12px; background: rgba(74, 222, 128, 0.06); border: 1px solid rgba(74, 222, 128, 0.15); border-radius: 10px;">
           <span style="font-size: 10px; font-weight: 800; color: #4ade80; letter-spacing: 0.05em;">SAÚDE EQUIPE</span>
@@ -1382,6 +1381,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
         <div style="display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:16px">
           <div class="sdot running"></div>
           <span style="font-size:12px;font-weight:600;color:var(--accent2);letter-spacing:.06em;text-transform:uppercase">Em andamento</span>
+          <span id="op-triagem-badge" style="display:none;background:rgba(34,211,238,.15);border:1px solid rgba(34,211,238,.45);color:#22d3ee;border-radius:99px;font-size:10px;font-weight:800;padding:2px 9px;letter-spacing:.04em">🔎 TRIAGEM</span>
         </div>
         <div id="op-selb-code" style="font-family:var(--mono);font-size:28px;font-weight:700;color:var(--accent);margin-bottom:4px"></div>
         <div id="op-equip-name" style="font-size:12px;color:var(--muted);margin-bottom:20px;min-height:18px"></div>
@@ -3206,32 +3206,47 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
           🔎 EQUIPAMENTOS TRIADOS AGUARDANDO PEÇAS
           <span id="pecas-triados-count" style="background:#22d3ee;color:#06131a;border-radius:99px;min-width:19px;padding:2px 8px;font-size:10px;text-align:center;font-weight:800">0</span>
         </h3>
-        <div style="display:flex;gap:8px;align-items:center">
-          <span style="font-size:11px;color:var(--muted)">Equipamentos finalizados na Complexa como Triado Ag. Peças</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span style="font-size:11px;color:var(--muted)">Pedidos da Triagem e equipamentos finalizados como Triado Ag. Peças</span>
+          <button id="btn-marcar-triagem-lidas" onclick="marcarTodasTriagemLidas()" style="display:none;background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.45);border-radius:8px;color:#22d3ee;font-family:var(--font);font-size:11px;font-weight:600;padding:5px 12px;cursor:pointer">✓ Marcar pedidos como lidos</button>
           <button onclick="togglePecasSection('pecas-triados-body')" id="btn-toggle-pecas-triados" style="background:none;border:none;color:#22d3ee;font-size:18px;cursor:pointer;line-height:1;padding:2px 6px" title="Retrair/Expandir">▼</button>
         </div>
       </div>
       <div id="pecas-triados-body">
-        <div style="overflow-x:auto">
-          <table class="rtbl">
-            <thead>
-              <tr>
-                <th style="width:44px;text-align:center">✓</th>
-                <th>SELB</th>
-                <th>Equipamento</th>
-                <th>Profissional</th>
-                <th>Setor</th>
-                <th>Data / Início</th>
-                <th>Duração</th>
-                <th>Comentário</th>
-                <th>Peças Solicitadas</th>
-                <th style="width:120px">Ação</th>
-              </tr>
-            </thead>
-            <tbody id="pecas-triados-lista">
-              <tr><td colspan="10" class="empty">Nenhum equipamento triado aguardando peças.</td></tr>
-            </tbody>
-          </table>
+        <!-- Pedidos de peças feitos em Triagem (Complexa) -->
+        <div id="pecas-triados-pedidos-wrap" style="display:none;margin-bottom:14px">
+          <div style="font-size:11px;font-weight:800;color:#22d3ee;text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;display:flex;align-items:center;gap:6px">
+            <span>🔩 Pedidos de Peças da Triagem</span>
+            <span id="pecas-triados-pedidos-count" style="background:rgba(34,211,238,.18);border:1px solid rgba(34,211,238,.45);color:#22d3ee;border-radius:99px;font-size:10px;padding:1px 8px">0</span>
+          </div>
+          <div id="pecas-triados-pedidos-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px"></div>
+        </div>
+        <!-- Equipamentos finalizados como TRIADO AG. PEÇAS -->
+        <div id="pecas-triados-tabela-wrap">
+          <div id="pecas-triados-tabela-hdr" style="display:none;font-size:11px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px">
+            📋 Equipamentos Finalizados — Triado Ag. Peças
+          </div>
+          <div style="overflow-x:auto">
+            <table class="rtbl">
+              <thead>
+                <tr>
+                  <th style="width:44px;text-align:center">✓</th>
+                  <th>SELB</th>
+                  <th>Equipamento</th>
+                  <th>Profissional</th>
+                  <th>Setor</th>
+                  <th>Data / Início</th>
+                  <th>Duração</th>
+                  <th>Comentário</th>
+                  <th>Peças Solicitadas</th>
+                  <th style="width:120px">Ação</th>
+                </tr>
+              </thead>
+              <tbody id="pecas-triados-lista">
+                <tr><td colspan="10" class="empty">Nenhum equipamento ou pedido de triagem aguardando peças.</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>
@@ -4809,6 +4824,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
     <label class="flbl">Destino</label>
     <select class="sel" id="mselb-dest" onchange="toggleScrap()">
       <option value="revisao">Revisão</option>
+      <option value="triagem" id="mselb-opt-triagem" style="display:none" hidden disabled>Triagem</option>
       <option value="scrap">SCRAP — Descarte</option>
     </select>
     <div id="scrap-field" style="display:none">
@@ -4920,7 +4936,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
     <!-- Opção 2: Zerar dia completo (backup + reset) -->
     <div style="background:var(--bg3);border:1px solid rgba(242,87,87,.3);border-radius:12px;padding:14px;margin-bottom:10px">
       <div style="font-size:13px;font-weight:600;margin-bottom:4px;color:var(--danger)">🔄 Zerar dia completo</div>
-      <div style="font-size:11px;color:var(--muted);margin-bottom:10px">Faz backup automático, finaliza SELBs e zera os contadores do dia. Disponível apenas fora do expediente (após 17:30 ou antes de 07:30).</div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:10px">Faz backup automático, finaliza SELBs e zera os contadores do dia. Disponível apenas fora do expediente (após 15:30 ou antes de 06:00).</div>
       <button class="btn bd" style="font-size:11px;padding:6px 14px" onclick="confirmarZerarDia()">Zerar dia + Backup</button>
     </div>
 
@@ -5340,8 +5356,8 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.19.1/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
-<script src="supabase-compat-shim.js?v=6"></script>
-<script src="app.js?v=137"></script>
+<script src="supabase-compat-shim.js?v=7"></script>
+<script src="app.js?v=141"></script>
 <script src="manutencao.js?v=2"></script>
 <script src="admin-badges.js?v=1"></script>
 <script src="topbar-tabs.js?v=3"></script>
@@ -5708,7 +5724,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
         <h3 style="color:#10b981;font-size:16px;margin-bottom:8px;font-weight:600">🔄 6. Fechamento e Atualização</h3>
         <p style="color:var(--muted);margin-bottom:0;margin-top:0">
           Ao final do dia o sistema trava para todos os operadores (exceto PCP e ADMIN).<br>
-          Todos os dias às <b>07:30 da manhã</b>, o sistema exigirá um recarregamento (refresh) obrigatório para evitar lentidão e garantir que você inicie o dia com os dados sincronizados.
+          Todos os dias às <b>06:00 da manhã</b> (início do expediente), o sistema exigirá um recarregamento (refresh) obrigatório para evitar lentidão e garantir que você inicie o dia com os dados sincronizados.
         </p>
 
       </div>

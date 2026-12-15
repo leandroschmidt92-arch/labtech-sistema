@@ -1522,6 +1522,7 @@ function applyUserSnapshot(freshUsers){
       s.selb       = activeSelb;
       const hRun   = activeHistory;
       s.startEpoch = (hRun && hRun.startEpoch) || fu._startEpoch || s.startEpoch || null;
+      s.triagem    = !!( (hRun && (hRun.triagem === true || hRun.destinoInicio === 'triagem')) || fu._triagem );
       s.meta       = 60;
       
       // Sanitização de data: se _activeFrom é de um dia anterior, recalcula o congelado e retoma hoje
@@ -1562,6 +1563,7 @@ function applyUserSnapshot(freshUsers){
       s.selb       = activeSelb;
       const hPaus  = activeHistory;
       s.startEpoch = (hPaus && hPaus.startEpoch) || fu._startEpoch || s.startEpoch || null;
+      s.triagem    = !!( (hPaus && (hPaus.triagem === true || hPaus.destinoInicio === 'triagem')) || fu._triagem );
       s.meta       = 60;
       // Congelado: _frozenElapsed tem o valor do timer, _activeFrom = null
       // Se _frozenElapsed não existe (SELB legado), inicia em 0 — o timer vai mostrar 0
@@ -1585,6 +1587,7 @@ function applyUserSnapshot(freshUsers){
       const prevSelb = s.selb;
       s.status         = 'idle';
       s.selb           = null;
+      s.triagem        = false;
       s.startEpoch     = null;
       s.elapsed        = 0;
       s.pausedElapsed  = 0;
@@ -2688,10 +2691,11 @@ function calcLiquidDuration(fromMs, toMs) {
   while (current <= end) {
     const base = current.getTime();
     const day = current.getDay();
+    const sc = getScheduleFor(current); // expediente vigente neste dia
     
     // Expediente
-    const ws = base + (SCHEDULE.work.start[0]*3600 + SCHEDULE.work.start[1]*60)*1000;
-    const we = base + (SCHEDULE.work.end[0]*3600   + SCHEDULE.work.end[1]*60)*1000;
+    const ws = base + (sc.work.start[0]*3600 + sc.work.start[1]*60)*1000;
+    const we = base + (sc.work.end[0]*3600   + sc.work.end[1]*60)*1000;
     
     // Noite/Antes
     const pre_s = Math.max(fromMs, base), pre_e = Math.min(toMs, ws);
@@ -2707,7 +2711,7 @@ function calcLiquidDuration(fromMs, toMs) {
       if(wk_e > wk_s) breakMs += (wk_e - wk_s);
     } else {
       // Intervalos (apenas dias úteis)
-      for(const b of SCHEDULE.breaks){
+      for(const b of sc.breaks){
         const bs = base + (b.start[0]*3600 + b.start[1]*60)*1000;
         const be = base + (b.end[0]*3600   + b.end[1]*60)*1000;
         const i_s = Math.max(fromMs, bs), i_e = Math.min(toMs, be);
@@ -3296,6 +3300,7 @@ async function opSyncFromSupabase(uid){
 
       s.selb = activeSelb;
       s.startEpoch = activeEpoch;
+      s.triagem = !!(rawRec.triagem === true || rawRec.destinoInicio === 'triagem' || (fbUser && fbUser._triagem));
 
       if (activeSt === 'aguardando') {
         s.status = 'aguardando';
@@ -3330,6 +3335,7 @@ async function opSyncFromSupabase(uid){
       if (timers[uid]) { clearInterval(timers[uid]); delete timers[uid]; }
       s.status = 'idle';
       s.selb = null;
+      s.triagem = false;
       s.startEpoch = null;
       s.elapsed = 0;
       s._activeFrom = null;
@@ -3338,6 +3344,7 @@ async function opSyncFromSupabase(uid){
         dbPatch('/users/' + uid, {
           _selb: null,
           _status: 'idle',
+          _triagem: false,
           _startEpoch: null,
           _activeFrom: null,
           _frozenElapsed: 0
@@ -3349,6 +3356,7 @@ async function opSyncFromSupabase(uid){
       if ((fbStatus === 'running' || fbStatus === 'paused' || fbStatus === 'aguardando') && fbUser._selb) {
         s.status = fbStatus;
         s.selb = fbUser._selb;
+        s.triagem = !!fbUser._triagem;
         if (fbUser._startEpoch) s.startEpoch = fbUser._startEpoch;
         s._frozenElapsed = (fbUser._frozenElapsed != null) ? fbUser._frozenElapsed : (s._frozenElapsed || 0);
         s._activeFrom = fbStatus === 'running' ? ((fbUser._activeFrom != null) ? fbUser._activeFrom : (s._activeFrom || Date.now())) : null;
@@ -3356,6 +3364,7 @@ async function opSyncFromSupabase(uid){
       } else {
         s.status = 'idle';
         s.selb = null;
+        s.triagem = false;
       }
     }
 
@@ -3391,7 +3400,11 @@ function opRenderState(uid){
     document.getElementById('op-selb-code').textContent = s.selb || '—';
     const equipN = getEquipName(s.selb||'');
     document.getElementById('op-equip-name').textContent = equipN || '';
-    // Mostra caixa de solicitação de peça apenas para Montagem
+    const hRunOp = history.find(h => h.uid === uid && h.selb === s.selb && h.status === 'running');
+    const isTriOp = !!(s.triagem || (hRunOp && (hRunOp.triagem === true || hRunOp.destinoInicio === 'triagem')));
+    const triBadge = document.getElementById('op-triagem-badge');
+    if(triBadge) triBadge.style.display = isTriOp ? 'inline-block' : 'none';
+    // Mostra caixa de solicitação de peça apenas para Montagem e Complexa
     const pecaBox = document.getElementById('op-peca-box');
     if(pecaBox) pecaBox.style.display = (u.sector === 'MONTAGEM' || u.sector === 'COMPLEXA') ? 'block' : 'none';
     atualizarOpPecaPendente(uid);
@@ -3971,11 +3984,9 @@ function _tvgSig(){
   return _TVG_SECTORS.map(s => _tvgOps(s.key).map(u => u.id).sort().join(',')).join('|');
 }
 // Mesma grade horária usada em renderCard (expectativa de máquinas ao longo do dia)
+// — vem do expediente vigente hoje (ver _getScheduleVersions)
 function _tvgExpected(sector, totalDia){
-  const sch = sector === 'COMPLEXA'
-    ? [['07:30','17:30']]
-    : [['07:30','08:25'],['08:25','09:20'],['09:20','10:15'],['10:15','11:10'],['11:10','12:05'],['12:05','13:00'],
-       ['14:12','15:01'],['15:01','15:50'],['15:50','16:40'],['16:40','17:30']];
+  const sch = getMachineSlots(sector).map(m => [m.start, m.end]);
   const meta = sector === 'COMPLEXA' ? 1 : 10;
   const now = new Date();
   const cm = now.getHours() * 60 + now.getMinutes();
@@ -3997,10 +4008,13 @@ function _tvgFitAll(){
   const board = document.getElementById('tvg-board');
   if(!board || !board.offsetParent) return;
   const clean = document.body.classList.contains('tvg-clean');
+  _tvgPlaceTotals();
+  const topBar = board.querySelector('.tvg-top');
   // Barra de indicadores do topo: em tela cheia cresce com o monitor, mas nunca passa da largura
   // disponível (mesmo dando zoom no navegador, dentro ou fora da tela cheia, encolhe para caber)
   const card = document.getElementById('team-totals-card');
-  if(card){
+  const merged = !!(clean && card && topBar && card.parentElement === topBar);
+  if(card && !merged){
     const bar = document.getElementById('main-status-bar');
     card.style.zoom = '1';
     const w1 = card.offsetWidth || card.getBoundingClientRect().width;
@@ -4016,8 +4030,24 @@ function _tvgFitAll(){
     z = Math.max(0.25, Math.floor(z * 100) / 100);
     card.style.zoom = String(z);
   }
-  const topBar = board.querySelector('.tvg-top');
-  if(topBar){
+  if(topBar && merged){
+    // Tela cheia: barra única (indicadores + Produção Geral). Os indicadores usam px, então
+    // acompanham a fonte do quadro via zoom; se não couber na largura, tudo encolhe junto.
+    const bf = parseFloat(getComputedStyle(board).fontSize) || 15;
+    const z0 = Math.max(0.8, bf / 12);
+    const apply = s => {
+      topBar.style.setProperty('--tvg-top-sc', s);
+      card.style.zoom = String(Math.max(0.25, Math.round(z0 * s * 100) / 100));
+    };
+    let tsc = 1;
+    apply(tsc);
+    for(let i = 0; i < 8 && topBar.clientWidth > 0 && topBar.scrollWidth > topBar.clientWidth + 2; i++){
+      const next = Math.max(0.3, Math.floor(tsc * (topBar.clientWidth - 4) / topBar.scrollWidth * 100) / 100);
+      tsc = next < tsc ? next : Math.round((tsc - 0.02) * 100) / 100;
+      apply(tsc);
+      if(tsc <= 0.3) break;
+    }
+  } else if(topBar){
     topBar.style.setProperty('--tvg-top-sc', 1);
     if(topBar.scrollWidth > topBar.clientWidth + 2 && topBar.clientWidth > 0){
       const tsc = Math.max(0.4, Math.floor((topBar.clientWidth - 4) / topBar.scrollWidth * 100) / 100);
@@ -4028,7 +4058,24 @@ function _tvgFitAll(){
   const top = board.getBoundingClientRect().top + window.scrollY;
   const view = board.closest('.view');
   const padB = view ? (parseFloat(getComputedStyle(view).paddingBottom) || 0) : 0;
-  board.style.height = Math.max(200, window.innerHeight - top - padB - 6) + 'px';
+  const boardH = Math.max(200, window.innerHeight - top - padB - 6);
+  board.style.height = boardH + 'px';
+  // Barra inferior de modelos liberados no dia: mantém 1–2 linhas confortáveis; se houver muitos modelos,
+  // reduz a escala suavemente para nunca espremer as 3 colunas de produção.
+  const libBar = board.querySelector('.tvg-lib-bar');
+  if(libBar){
+    libBar.style.setProperty('--tvg-lib-sc', 1);
+    const maxLibH = Math.max(46, Math.floor(boardH * 0.14));
+    if(libBar.offsetHeight > maxLibH){
+      let lo = 0.5, hi = 1;
+      for(let i = 0; i < 8; i++){
+        const mid = (lo + hi) / 2;
+        libBar.style.setProperty('--tvg-lib-sc', mid);
+        if(libBar.offsetHeight <= maxLibH) lo = mid; else hi = mid;
+      }
+      libBar.style.setProperty('--tvg-lib-sc', Math.floor(lo * 100) / 100);
+    }
+  }
   const cols = Array.from(board.querySelectorAll('.tvg-col'));
   let minSc = 1;
   cols.forEach(col => {
@@ -4072,12 +4119,37 @@ if(window.visualViewport){
   window.visualViewport.addEventListener('resize', () => { if(document.getElementById('tvg-board')) _tvgFitSoon(); });
 }
 
+// Tela cheia (TV): move a barra de indicadores (#team-totals-card) para dentro da barra
+// "Produção Geral", formando uma única barra. Fora da tela cheia, devolve à status-bar.
+function _tvgPlaceTotals(){
+  const card = document.getElementById('team-totals-card');
+  if(!card) return;
+  const top = document.querySelector('#tvg-board .tvg-top');
+  if(document.body.classList.contains('tvg-clean') && top){
+    if(card.parentElement !== top){
+      const kpis = top.querySelector('.tvg-kpis');
+      top.insertBefore(card, kpis || null);
+    }
+  } else {
+    _tvgRestoreTotals();
+  }
+}
+function _tvgRestoreTotals(){
+  const card = document.getElementById('team-totals-card');
+  const bar = document.getElementById('main-status-bar');
+  if(card && bar && card.parentElement !== bar){
+    bar.appendChild(card);
+    card.style.zoom = '';
+  }
+}
+
 function _tvgFitBurst(){
   // A transição de tela cheia leva alguns instantes até o navegador informar o tamanho final
   [0, 150, 400, 800, 1500].forEach(ms => setTimeout(_tvgFitSoon, ms));
 }
 function _tvgExitClean(){
   document.body.classList.remove('tvg-clean');
+  _tvgRestoreTotals();
   try { if(document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(()=>{}); } catch(e){}
   _tvgUpdateFsBtn();
   _tvgFitBurst();
@@ -4085,6 +4157,7 @@ function _tvgExitClean(){
 function tvgToggleFullscreen(){
   if(document.body.classList.contains('tvg-clean')){ _tvgExitClean(); return; }
   document.body.classList.add('tvg-clean');
+  _tvgPlaceTotals();
   try {
     const el = document.documentElement;
     if(el.requestFullscreen) el.requestFullscreen().catch(()=>{});
@@ -4099,6 +4172,7 @@ function _tvgUpdateFsBtn(){
 }
 document.addEventListener('fullscreenchange', () => {
   if(!document.fullscreenElement && document.body.classList.contains('tvg-clean')) document.body.classList.remove('tvg-clean');
+  _tvgPlaceTotals();
   _tvgUpdateFsBtn();
   _tvgFitBurst();
 });
@@ -4121,6 +4195,7 @@ function _tvgStartClock(){
 function _tvgBuild(grid){
   grid = grid || document.getElementById('cards-grid');
   if(!grid) return;
+  _tvgRestoreTotals(); // não destruir a barra de indicadores ao recriar o quadro
   grid.innerHTML = '';
   const board = document.createElement('div');
   board.id = 'tvg-board';
@@ -4145,6 +4220,16 @@ function _tvgBuild(grid){
           <div class="tvg-col-head" id="tvg-head-${s.key}"></div>
           <div class="tvg-list" id="tvg-list-${s.key}"></div>
         </div>`).join('')}
+    </div>
+    <div class="tvg-lib-bar" id="tvg-lib-bar">
+      <div class="tvg-lib-head">
+        <div class="tvg-lib-head-top">
+          <span class="tvg-lib-lbl">🚀 Liberadas</span>
+          <b class="tvg-lib-tot" id="tvg-lib-tot">—</b>
+        </div>
+        <span class="tvg-lib-sub" id="tvg-lib-sub"></span>
+      </div>
+      <div class="tvg-lib-list" id="tvg-lib-list"></div>
     </div>`;
   grid.appendChild(board);
   board.dataset.sig = _tvgSig();
@@ -4158,7 +4243,12 @@ function _tvgBuild(grid){
     });
   });
   _tvgUpdateFsBtn();
+  _tvgPlaceTotals();
   _tvgRefreshHeader();
+  _tvgRenderLibBar(true);
+  if(currentUser && !window._qualRegLoaded && _dashLibCount == null && typeof _dashLibRecount === 'function'){
+    _dashLibRecount().then(() => { if(typeof _dashLibStart === 'function') _dashLibStart(); });
+  }
   _tvgStartClock();
   _tvgFitSoon();
 }
@@ -4169,9 +4259,113 @@ function _tvgSync(){
   if(!grid) return;
   const board = document.getElementById('tvg-board');
   if(!board || board.dataset.sig !== _tvgSig()){ _tvgBuild(grid); return; }
+  if(_dashLibDia && typeof _dashLibHojeStr === 'function' && _dashLibDia !== _dashLibHojeStr() && typeof _dashLibRecountSoon === 'function'){
+    _dashLibRecountSoon();
+  }
   _TVG_SECTORS.forEach(s => _tvgOps(s.key).forEach(u => _tvgRenderOp(u.id, true)));
   _tvgRefreshHeader();
+  _tvgRenderLibBar(true);
   _tvgFitSoon();
+}
+
+// Simplifica nomes longos de catálogo (ex: "MULTIFUNCIONAL KYOCERA ECOSYS M3655IDN - 55PPM (A4)" -> "KYOCERA M3655IDN")
+function _tvgSimplificarModelo(raw){
+  let s = String(raw || '').trim();
+  if(!s || s === '—' || s === '-') return 'SEM MODELO';
+  s = s.toUpperCase()
+       .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+       .replace(/\([^)]*\)/g, ' ')
+       .replace(/\bC\s*\/.*$/i, ' ')
+       .replace(/\s+-\s+(?=\d+\s*PPM\b|A[345]\b|\d{3}V\b|COLOR|MONO|BIVOLT|LASER|DUPLEX|JATO|\d+DPI).*$/i, ' ')
+       .replace(/\b\d+\s*DPI\b.*$/i, ' ')
+       .replace(/\b\d+\s*POL\b.*$/i, ' ')
+       .replace(/\b(USB|SERIAL|ETHERNET|BLUETOOTH|WI-?FI|DUPLEX|POSTSCRIPT|ARDF|PEEL-?OFF|PELL-?OFF|JATO\s+DE\s+TINTA|DUAL\s+RADIO|PARALELA|RS232|EZPL|BTLE|NFC)\b.*$/i, ' ')
+       .replace(/\bKONICA\s+MINOLTA\b/g, 'KONICA')
+       .replace(/\bECO\s+TANK\b/g, ' ');
+  const noise = /\b(MULTIFUNCIONAL|IMPRESSORA|SCANNER|COPIADORA|PLOTTER|TERMICA|PORTATIL|LASER|COLORIDA|COLOR|MONO|MONOCROMATICA|BRANCA|PRETA|BIVOLT|MODELO|MDI|REDE|ETH|ECOSYS|ECOTANK|VERSALINK|ALTALINK|WORKCENTRE|PHASER|TASKALFA|WOR+KFORCE|LASERJET|PROXPRESS|OFFICEJET|DESKJET|IMAGECLASS|IMAGERUNNER|SURECOLOR|BIZHUB|TT|\d+\s*PPM|PPM|\d{3}V|A[345])\b/g;
+  s = s.replace(noise, ' ')
+       .replace(/\s*[-/|]+\s*$/g, '').replace(/^\s*[-/|]+\s*/g, '')
+       .replace(/\s+/g, ' ').trim();
+  // Uniformiza códigos Brother (DCPL5652DN / MFC L6902DW / HLL5102DW -> DCP-L5652DN / MFC-L6902DW / HL-L5102DW)
+  s = s.replace(/\b(DCP|MFC|HL)[\s-]?([LJ]\d{3,5}[A-Z0-9]*)\b/g, '$1-$2');
+  if(!s) s = String(raw).trim().toUpperCase();
+  if(s.length > 26) s = s.slice(0, 25).trim() + '…';
+  return s;
+}
+
+function _getLiberadasHojeLista(){
+  if(window._qualListenerStarted && window._qualRegLoaded && typeof _qualRegistros !== 'undefined' && _qualRegistros){
+    const d = new Date();
+    const hojeStr = `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`;
+    return Object.values(_qualRegistros).filter(r => r && r.data === hojeStr);
+  }
+  if(Array.isArray(_dashLibItems)) return _dashLibItems;
+  return [];
+}
+
+function _tvgRenderLibBar(skipFit){
+  const bar = document.getElementById('tvg-lib-bar');
+  const listEl = document.getElementById('tvg-lib-list');
+  const totEl = document.getElementById('tvg-lib-tot');
+  const subEl = document.getElementById('tvg-lib-sub');
+  if(!bar || !listEl) return;
+
+  const loaded = !!(window._qualRegLoaded || _dashLibCount != null);
+  const items = _getLiberadasHojeLista();
+  const prevH = bar.offsetHeight;
+
+  if(!loaded){
+    if(totEl) totEl.textContent = '…';
+    if(subEl) subEl.textContent = '';
+    listEl.innerHTML = '<span class="tvg-lib-empty">Carregando modelos liberados hoje…</span>';
+    return;
+  }
+
+  const byModel = new Map();
+  items.forEach(r => {
+    const raw = (r && r.equipamento && r.equipamento !== '—')
+      ? String(r.equipamento).trim()
+      : (r && r.selb && typeof getEquipName === 'function' ? String(getEquipName(r.selb) || '').trim() : '');
+    const label = _tvgSimplificarModelo(raw);
+    const key = label.replace(/[\s-]+/g, '');
+    let g = byModel.get(key);
+    if(!g){
+      g = { label, qty: 0, originals: new Set(), selbs: [] };
+      byModel.set(key, g);
+    }
+    g.qty++;
+    if(raw) g.originals.add(raw);
+    if(r && r.selb) g.selbs.push(String(r.selb).trim().toUpperCase());
+  });
+
+  const sorted = Array.from(byModel.values()).sort((a, b) =>
+    (b.qty - a.qty) || a.label.localeCompare(b.label, 'pt-BR')
+  );
+
+  if(totEl) totEl.textContent = String(items.length);
+  if(subEl){
+    subEl.textContent = sorted.length > 0
+      ? (sorted.length === 1 ? '1 modelo' : `${sorted.length} modelos`)
+      : '';
+  }
+
+  if(!sorted.length){
+    listEl.innerHTML = '<span class="tvg-lib-empty">Nenhuma máquina liberada pela Qualidade hoje ainda</span>';
+  } else {
+    listEl.innerHTML = sorted.map(g => {
+      const origs = Array.from(g.originals).join(' / ') || g.label;
+      const selbPreview = g.selbs.length
+        ? '\nSELBs: ' + g.selbs.slice(0, 12).join(', ') + (g.selbs.length > 12 ? ` (+${g.selbs.length - 12})` : '')
+        : '';
+      const tip = `${origs} — ${g.qty} liberada(s) hoje${selbPreview}`;
+      return `<div class="tvg-lib-chip${g.qty >= 5 ? ' hi' : ''}" title="${esc(tip)}">`
+        + `<span class="tvg-lib-name">${esc(g.label)}</span>`
+        + `<b class="tvg-lib-qty">${g.qty}</b>`
+        + `</div>`;
+    }).join('');
+  }
+
+  if(!skipFit && bar.offsetHeight !== prevH) _tvgFitSoon();
 }
 
 function _tvgRenderOp(uid, skipFit){
@@ -4308,6 +4502,7 @@ function _tvgRefreshHeader(){
 function buildCards(){
   const grid=document.getElementById('cards-grid');
   _applyCardLayoutUi();
+  if(typeof _tvgRestoreTotals === 'function') _tvgRestoreTotals();
   grid.innerHTML='';
   if(_getCardLayout() === 'geral'){
     _tvgBuild(grid);
@@ -4326,21 +4521,9 @@ function renderCard(uid){
   const totalDia=getTotalDia(uid);
   const metaDia = (u.sector === 'COMPLEXA') ? 1 : 10;
   
-  // Lógica de Agendamento (10 máquinas distribuídas entre 07:30–13:00 e 14:12–17:30)
-  const MACHINE_SCHEDULE = (u.sector === 'COMPLEXA') ? [
-    { start: "07:30", end: "17:30", label: "Máquina 1" }
-  ] : [
-    { start: "07:30", end: "08:25", label: "Máquina 1" },
-    { start: "08:25", end: "09:20", label: "Máquina 2" },
-    { start: "09:20", end: "10:15", label: "Máquina 3" },
-    { start: "10:15", end: "11:10", label: "Máquina 4" },
-    { start: "11:10", end: "12:05", label: "Máquina 5" },
-    { start: "12:05", end: "13:00", label: "Máquina 6" },
-    { start: "14:12", end: "15:01", label: "Máquina 7" },
-    { start: "15:01", end: "15:50", label: "Máquina 8" },
-    { start: "15:50", end: "16:40", label: "Máquina 9" },
-    { start: "16:40", end: "17:30", label: "Máquina 10" }
-  ];
+  // Lógica de Agendamento: 10 máquinas distribuídas no expediente vigente
+  // (a partir de 16/12/2026: 06:00–11:00 e 12:00–15:30 — ver _getScheduleVersions)
+  const MACHINE_SCHEDULE = getMachineSlots(u.sector);
 
   const now = new Date();
   const currentMins = now.getHours() * 60 + now.getMinutes();
@@ -4869,6 +5052,27 @@ async function openSelb(uid){
   document.getElementById('equip-preview').style.display='none';
   document.getElementById('equip-notfound').style.display='none';
   document.getElementById('mselb-dest').value='revisao';
+  // Opção "Triagem" visível apenas para o setor COMPLEXA
+  const destSel = document.getElementById('mselb-dest');
+  const isComplexaStart = !!(u && u.sector === 'COMPLEXA');
+  let optTriagem = document.getElementById('mselb-opt-triagem');
+  if(isComplexaStart){
+    if(!optTriagem && destSel){
+      optTriagem = document.createElement('option');
+      optTriagem.id = 'mselb-opt-triagem';
+      optTriagem.value = 'triagem';
+      optTriagem.textContent = 'Triagem';
+      const optScrap = destSel.querySelector('option[value="scrap"]');
+      destSel.insertBefore(optTriagem, optScrap || null);
+    }
+    if(optTriagem){
+      optTriagem.style.display = '';
+      optTriagem.hidden = false;
+      optTriagem.disabled = false;
+    }
+  } else if(optTriagem){
+    optTriagem.remove();
+  }
   document.getElementById('mselb-motivo').value='';
   document.getElementById('scrap-field').style.display='none';
   // O.S. só aparece para Eletrônica
@@ -5286,19 +5490,17 @@ function calcDuracaoExibir(h){
 
 // Detecta registros 'cancelado' com duração absurda (>2h) que foram
 // fechados pelo checkDayReset com cálculo errado, e recalcula a duração
-// correta usando start→17:30 (fim de expediente).
+// correta usando start→fim do expediente vigente naquele dia.
 // ════════════════════════════════════════
 async function restaurarCanceladosIndevidos(){
   if(!confirm('Verificar e corrigir SELBs cancelados com duração incorreta nos últimos 7 dias?')) return;
   showLoader('Analisando registros...');
   const today = new Date();
-  const workEnd = String(SCHEDULE.work.end[0]).padStart(2,'0') + ':' +
-                  String(SCHEDULE.work.end[1]).padStart(2,'0') + ':00';
-  const workEndSec = timeStrToSec(workEnd);
   let corrigidos = 0, verificados = 0;
 
   for(let i = 1; i <= 7; i++){
     const d = new Date(today); d.setDate(today.getDate() - i);
+    const workEndSec = timeStrToSec(fmtSchedHM(getScheduleFor(d).work.end) + ':00');
     const dk = d.toDateString().replace(/ /g,'_');
     try {
       const data = await dbGet('/history/'+dk);
@@ -5309,7 +5511,7 @@ async function restaurarCanceladosIndevidos(){
         verificados++;
         const durSec = timeStrToSec(h.duracao);
         if(!durSec) continue;
-        // Duração esperada máxima: do início até 17:30
+        // Duração esperada máxima: do início até o fim do expediente
         const startSec = timeStrToSec(h.start);
         if(startSec === null) continue;
         const maxEsperado = Math.max(0, workEndSec - startSec);
@@ -5421,6 +5623,11 @@ async function confirmarInicio(){
   const u_action=users.find(x=>x.id===actionUid);
   const isElet = u_action && u_action.sector === 'ELETRÔNICA';
   const dest=document.getElementById('mselb-dest').value;
+  if(dest==='triagem' && (!u_action || u_action.sector !== 'COMPLEXA')){
+    alert('A opção "Triagem" está disponível apenas para o setor COMPLEXA.');
+    return;
+  }
+  const isTriagemInicio = (dest === 'triagem' && u_action && u_action.sector === 'COMPLEXA');
   const motivo=document.getElementById('mselb-motivo').value.trim();
   const selb=document.getElementById('mselb-inp').value.trim();
   const osNum = isElet ? document.getElementById('mselb-os').value.trim() : '';
@@ -5650,7 +5857,7 @@ async function confirmarInicio(){
   }
 
   const _epoch = Date.now();
-  s.selb=selb; s.status='running'; s.elapsed=initialElapsed; s.meta=60; s.startEpoch=_epoch;
+  s.selb=selb; s.status='running'; s.triagem=isTriagemInicio; s.elapsed=initialElapsed; s.meta=60; s.startEpoch=_epoch;
   if(typeof _localTimerClear==='function') _localTimerClear(actionUid); s._frozenElapsed=initialElapsed; s._activeFrom=_epoch;
   s._pauseAccum=0; s._pausedAt=null; 
   // startEpoch is saved inside the history record so it survives as fallback after reload
@@ -5667,6 +5874,7 @@ async function confirmarInicio(){
   const rec={selb,uid:actionUid,name:u.name,pin:u.pin,code:u.code||'',local:u.local||'',
     sector:u.sector,start:now.toLocaleTimeString('pt-BR'),end:null,duracao:null,
     status:'running',motivo:'',startEpoch:_epoch,equipamento:equipNome,
+    ...(isTriagemInicio ? {triagem:true, destinoInicio:'triagem'} : {}),
     ...(osNum ? {osNum} : {}),
     ...(reprovPendente ? {_retrabalhoDeReprov: reprovPendente._docId} : {})
   };
@@ -5681,7 +5889,7 @@ async function confirmarInicio(){
   // Also persist on user node for fast-path restore on next reload
   const _writeTs = Date.now();
   u._lastWriteTs = _writeTs;
-  await dbPatch('/users/'+actionUid, {_selb:selb, _status:'running', _startEpoch:_epoch, _elapsed:0, _frozenElapsed:0, _activeFrom:_epoch, _pausedAt:null, _pauseAccum:0, _lastWriteTs: _writeTs});
+  await dbPatch('/users/'+actionUid, {_selb:selb, _status:'running', _triagem:isTriagemInicio, _startEpoch:_epoch, _elapsed:0, _frozenElapsed:0, _activeFrom:_epoch, _pausedAt:null, _pauseAccum:0, _lastWriteTs: _writeTs});
   startTimer(actionUid); renderCard(actionUid); closeModal('modal-selb'); updateSummary();
   // ── FluxoLAB: registra SELB no bolsão do setor ──
   fluxolabRegistrarSelb(selb, actionUid).catch(()=>{});
@@ -5800,6 +6008,11 @@ function _openFinDirect(uid){
       optTriado.style.display = '';
       optTriado.hidden = false;
       optTriado.disabled = false;
+    }
+    // Se o SELB foi iniciado em modo Triagem, pré-seleciona "TRIADO AG. PEÇAS"
+    const iniciouTriagem = !!(s.triagem || (hRun && (hRun.triagem === true || hRun.destinoInicio === 'triagem')));
+    if(iniciouTriagem && resSel){
+      resSel.value = 'triado_ag_pecas';
     }
   } else if(optTriado){
     optTriado.remove();
@@ -6032,6 +6245,7 @@ async function confirmarFin(){
     repDia:        u.repDia,
     _selb:         null,
     _status:       'idle',
+    _triagem:      false,
     _startEpoch:   null,
     _elapsed:      null,
     _pausedElapsed:null,
@@ -6052,7 +6266,7 @@ async function confirmarFin(){
     }
   }
   if(timers[actionUid]){ clearInterval(timers[actionUid]); delete timers[actionUid]; }
-  s.selb=null; s.status='idle'; s.elapsed=0;
+  s.selb=null; s.status='idle'; s.triagem=false; s.elapsed=0;
   s._frozenElapsed=0; s._activeFrom=null; if(typeof _localTimerClear==='function') _localTimerClear(actionUid);
   s._pausedAt=null; s._pauseAccum=0; 
   s.startEpoch=null; s.pausedElapsed=0;
@@ -6085,6 +6299,25 @@ async function confirmarFin(){
   }
   // FluxoLAB: ao finalizar, move o SELB conforme fluxo definido em _fluxolabDestinoFinal.
   const selbParaMover = (h && h.selb) ? h.selb : selbAtualSnapshot;
+  // Se finalizou como TRIADO AG. PEÇAS, garante que pedidos pendentes deste SELB também fiquem em EQUIPAMENTOS TRIADOS AGUARDANDO PEÇAS
+  if(res === 'triado_ag_pecas' && selbParaMover && typeof _solicitacoesPecas !== 'undefined'){
+    const selbUpTri = String(selbParaMover).trim().toUpperCase();
+    const pendentesParaTri = Object.entries(_solicitacoesPecas).filter(([, p]) =>
+      p && !p.lida && !(typeof window._isSolicitacaoTriagem === 'function' && window._isSolicitacaoTriagem(p)) &&
+      String(p.selb || '').trim().toUpperCase() === selbUpTri
+    );
+    for(const [solId, pData] of pendentesParaTri){
+      const rawTri = { ...(pData || {}), tipo: 'triagem', triagem: true };
+      await _supa.from('solicitacoes_pecas').update({ tipo: 'triagem', raw: rawTri }).eq('id', solId).catch(()=>{});
+      if(_solicitacoesPecas[solId]){
+        _solicitacoesPecas[solId].tipo = 'triagem';
+        _solicitacoesPecas[solId].triagem = true;
+      }
+    }
+    if(pendentesParaTri.length && document.getElementById('view-pecas')?.classList.contains('active') && typeof renderPecasView === 'function'){
+      renderPecasView();
+    }
+  }
   const solicitacaoPecas = selbParaMover ? Object.values(_solicitacoesPecas || {})
     .filter(p => String(p.selb || '').trim().toUpperCase() === String(selbParaMover).trim().toUpperCase())
     .map(p => `${p.peca || 'Peça'}${Number(p.quantidade) > 1 ? ' x' + p.quantidade : ''}${p.obs ? ' (' + p.obs + ')' : ''}`)
@@ -6348,8 +6581,9 @@ function updateSummary(){
   // estiver ativo (ou seja, _qualRegistros populado). Se ainda não estiver,
   // o badge já foi preenchido pela query COUNT leve no login e não deve ser zerado.
   const elLib = document.getElementById('dash-liberadas-total');
-  if(elLib && window._qualListenerStarted) elLib.textContent = _qualLiberadosHojeCount();
+  if(elLib && window._qualListenerStarted && window._qualRegLoaded) elLib.textContent = _qualLiberadosHojeCount();
   if(typeof _atualizarRitmoLiberadasDashboard === 'function') _atualizarRitmoLiberadasDashboard();
+  if(typeof _tvgRenderLibBar === 'function') _tvgRenderLibBar();
 
   // ── Expectativa de Produção (por setor, sempre visível — MONTAGEM, LIMPEZA e COMPLEXA) ──
   // Cada operador ativo tem meta diária (8 na Montagem/Limpeza, 1 na Complexa),
@@ -6403,8 +6637,8 @@ function _qualLiberadosHojeCount() {
 }
 
 // ── Contador de Ritmo de Máquinas Liberadas no Dia ─────────────────────────
-// Calcula o total de horas líquidas trabalhadas no expediente do dia (07:30 às 17:30,
-// descontando intervalos de café e almoço) e divide pela quantidade de máquinas
+// Calcula o total de horas líquidas trabalhadas no expediente do dia (horário vigente
+// no dia, descontando intervalos de café e almoço) e divide pela quantidade de máquinas
 // liberadas no dia para mostrar o tempo médio necessário para ter 1 equipamento liberado.
 function _calcHorasTrabalhadasExpedienteDiaSecs(targetDateStr) {
   const now = new Date();
@@ -6423,13 +6657,11 @@ function _calcHorasTrabalhadasExpedienteDiaSecs(targetDateStr) {
   }
 
   const baseMs = baseDate.getTime();
-  const wsConf = (typeof SCHEDULE !== 'undefined' && SCHEDULE.work) ? SCHEDULE.work.start : [7, 30];
-  const weConf = (typeof SCHEDULE !== 'undefined' && SCHEDULE.work) ? SCHEDULE.work.end   : [17, 30];
-  const breaks = (typeof SCHEDULE !== 'undefined' && Array.isArray(SCHEDULE.breaks)) ? SCHEDULE.breaks : [
-    { start: [9, 30],  end: [9, 45]  },
-    { start: [13, 0],  end: [14, 12] },
-    { start: [16, 0],  end: [16, 15] }
-  ];
+  // Expediente vigente no dia consultado (06:00–15:30 a partir de 16/12/2026; antes 07:30–17:30)
+  const scDia  = getScheduleFor(baseDate);
+  const wsConf = scDia.work.start;
+  const weConf = scDia.work.end;
+  const breaks = scDia.breaks;
 
   const wsMs = baseMs + (wsConf[0] * 3600 + wsConf[1] * 60) * 1000;
   const weMs = baseMs + (weConf[0] * 3600 + weConf[1] * 60) * 1000;
@@ -6479,7 +6711,7 @@ function _atualizarRitmoLiberadasDashboard(qtdOverride) {
 
   let qtd = (typeof qtdOverride === 'number' && !isNaN(qtdOverride))
     ? qtdOverride
-    : (window._qualListenerStarted ? _qualLiberadosHojeCount() : ( _dashLibCount != null ? _dashLibCount : (Number(elLib?.textContent) || 0) ));
+    : ((window._qualListenerStarted && window._qualRegLoaded) ? _qualLiberadosHojeCount() : ( _dashLibCount != null ? _dashLibCount : (Number(elLib?.textContent) || 0) ));
 
   const trabSecs  = _calcHorasTrabalhadasExpedienteDiaSecs();
   const mediaSecs = (qtd > 0 && trabSecs > 0) ? Math.round(trabSecs / qtd) : 0;
@@ -6487,7 +6719,7 @@ function _atualizarRitmoLiberadasDashboard(qtdOverride) {
   const horasTxt  = _fmtHorasTrabCurto(trabSecs);
 
   elRitmo.textContent = mediaSecs > 0 ? _fmtTempoMedioLiberada(mediaSecs) : '—';
-  if (elHoras) elHoras.textContent = trabSecs > 0 ? `(${horasTxt})` : '';
+  if (elHoras) elHoras.textContent = '';
   if (elPill) {
     elPill.title = mediaSecs > 0
       ? `Tempo médio por máquina liberada hoje: ${_fmtTempoMedioLiberada(mediaSecs)} (${fmt(mediaSecs)})\nHoras líquidas trabalhadas hoje: ${horasTxt} (${fmt(trabSecs)})\nEquipamentos liberados hoje: ${qtd}\nRitmo médio: ${maqHora} máq./hora`
@@ -6530,43 +6762,72 @@ function _atualizarRitmoLiberadasQualidade(qtdDia, targetDateStr) {
   }
 }
 
-// ── Badge "Liberadas no Dia" do Dashboard — canal realtime LEVE ─────────
+// ── Badge "Liberadas no Dia" + barra inferior de modelos — canal realtime LEVE ──
 // Para quem NAO tem o listener completo de Qualidade (_qualListenerStarted):
-//  • 1 COUNT (HEAD) no login + a cada 60 min (correcao de deriva) + ao voltar do background
-//  • 1 canal que escuta so INSERT e DELETE (nao UPDATE) e ajusta o contador na hora
-// Sem baixar linhas e sem polling: custo de log ~ 1 join de canal por sessao.
+//  • 1 SELECT enxuto (id, selb, equipamento, ts) apenas de HOJE no login + a cada 60 min + ao voltar do background
+//  • 1 canal que escuta so INSERT e DELETE (nao UPDATE) e atualiza contador + lista de modelos na hora
 let _dashLibHandle = null, _dashLibCount = null, _dashLibDia = '', _dashLibTimer = null, _dashLibRecountT = null;
+let _dashLibRows = new Map(), _dashLibItems = null, _dashLibFetching = false;
 function _dashLibHojeStr(){ const d = new Date(); return d.getFullYear() + '-' + (d.getMonth()+1) + '-' + d.getDate(); }
 function _dashLibRender(){
   const el = document.getElementById('dash-liberadas-total');
   if (el && _dashLibCount != null) el.textContent = _dashLibCount;
   if (typeof _atualizarRitmoLiberadasDashboard === 'function') _atualizarRitmoLiberadasDashboard(_dashLibCount);
+  if (typeof _tvgRenderLibBar === 'function') _tvgRenderLibBar();
 }
 async function _dashLibRecount(){
+  if (_dashLibFetching) return;
+  _dashLibFetching = true;
   try {
     const hoje = new Date(); hoje.setHours(0,0,0,0);
-    const { count, error } = await _supaAuthed()
+    const { data, error } = await _supaAuthed()
       .from('qualidade_registros')
-      .select('*', { count: 'exact', head: true })
-      .gte('ts', hoje.getTime());
-    if (!error && count != null) { _dashLibCount = count; _dashLibDia = _dashLibHojeStr(); _dashLibRender(); }
+      .select('id, selb, equipamento, ts')
+      .gte('ts', hoje.getTime())
+      .order('ts', { ascending: false })
+      .limit(1000);
+    if (!error && Array.isArray(data)) {
+      _dashLibRows = new Map();
+      data.forEach(r => { if (r && r.id) _dashLibRows.set(r.id, r); });
+      _dashLibItems = Array.from(_dashLibRows.values());
+      _dashLibCount = _dashLibItems.length;
+      _dashLibDia = _dashLibHojeStr();
+      _dashLibRender();
+    }
   } catch(e) { console.warn('[Dash] badge liberadas:', e); }
+  finally { _dashLibFetching = false; }
 }
 function _dashLibRecountSoon(){
   clearTimeout(_dashLibRecountT);
-  _dashLibRecountT = setTimeout(_dashLibRecount, 1500); // agrupa rajadas de eventos numa unica contagem
+  _dashLibRecountT = setTimeout(_dashLibRecount, 1500); // agrupa rajadas de eventos numa unica consulta
 }
 function _dashLibOnChange(p){
   // Quem ja roda o listener completo de Qualidade atualiza o badge por la: encerra o canal leve.
   if (window._qualListenerStarted) { _dashLibStop(); return; }
   if (_dashLibDia !== _dashLibHojeStr()) { _dashLibRecountSoon(); return; } // virou o dia
   if (p && p.eventType === 'INSERT') {
-    const ts = Number(p.new && p.new.ts);
+    const r = p.new || {};
+    const ts = Number(r.ts);
     const ini = new Date(); ini.setHours(0,0,0,0);
-    if (!ts) { _dashLibRecountSoon(); return; }
-    if (ts >= ini.getTime()) { _dashLibCount = (_dashLibCount || 0) + 1; _dashLibRender(); }
+    if (!ts || !r.id) { _dashLibRecountSoon(); return; }
+    if (ts >= ini.getTime()) {
+      _dashLibRows.set(r.id, { id: r.id, selb: r.selb, equipamento: r.equipamento, ts });
+      _dashLibItems = Array.from(_dashLibRows.values());
+      _dashLibCount = _dashLibItems.length;
+      _dashLibRender();
+    }
+  } else if (p && p.eventType === 'DELETE') {
+    const oldId = p.old && p.old.id;
+    if (oldId && _dashLibRows.has(oldId)) {
+      _dashLibRows.delete(oldId);
+      _dashLibItems = Array.from(_dashLibRows.values());
+      _dashLibCount = _dashLibItems.length;
+      _dashLibRender();
+    } else {
+      _dashLibRecountSoon();
+    }
   } else {
-    _dashLibRecountSoon(); // DELETE: o payload nao traz a data, entao recontamos
+    _dashLibRecountSoon();
   }
 }
 function _dashLibStart(){
@@ -6591,6 +6852,7 @@ function _dashLibStop(){
   if (_dashLibHandle) { try { _dashLibHandle.unregister(); } catch(e){} _dashLibHandle = null; }
   clearInterval(_dashLibTimer); _dashLibTimer = null;
   clearTimeout(_dashLibRecountT);
+  _dashLibRows = new Map(); _dashLibItems = null;
   _dashLibCount = null; _dashLibDia = '';
 }
 
@@ -7088,6 +7350,11 @@ async function renderPecasView(){
           <button style="background:rgba(79,142,247,.1);border:1px solid rgba(79,142,247,.3);border-radius:8px;color:var(--accent);font-family:var(--font);font-size:11px;font-weight:600;padding:5px 10px;cursor:pointer;white-space:nowrap"
             onclick="admMoverParaMaquinaA('${h._docId}','${h._dateKey}','${selbEsc}','${equipEsc}','${sectorEsc}')">🅰️ → Máquinas A</button>
           ` : ''}
+          ${(h.status === 'triado_ag_pecas' && currentUser && (currentUser.isAdmin || currentUser.sector === 'PCP')) ? `
+          <button style="background:rgba(242,87,87,.12);border:1px solid rgba(242,87,87,.45);border-radius:8px;color:var(--danger);font-family:var(--font);font-size:11px;font-weight:700;padding:5px 10px;cursor:pointer;white-space:nowrap"
+            onclick="removerTriadoAgPecas('${h._docId}','${h._dateKey}','${selbEsc}')"
+            title="Remover este equipamento da lista de triados aguardando peças">🗑️ Remover</button>
+          ` : ''}
         </div>
       </td>
     </tr>`;
@@ -7095,18 +7362,20 @@ async function renderPecasView(){
 
   // ── Sub-aba: EQUIPAMENTOS TRIADOS AGUARDANDO PEÇAS (Complexa) ──
   const triadosBody  = document.getElementById('pecas-triados-lista');
-  const triadosCount = document.getElementById('pecas-triados-count');
   const allTriados = history.filter(h => h.status === 'triado_ag_pecas' && _inDateRange(h));
   const filteredTriados = allTriados
     .filter(_matchQ)
     .sort((a, b) => (b.endEpoch || b.startEpoch || 0) - (a.endEpoch || a.startEpoch || 0));
-  if(triadosCount) triadosCount.textContent = filteredTriados.length;
+  window._lastTriadosEquipCount = filteredTriados.length;
   if(triadosBody){
     if(!filteredTriados.length){
-      triadosBody.innerHTML = `<tr><td colspan="10" class="empty">Nenhum equipamento triado aguardando peças.</td></tr>`;
+      triadosBody.innerHTML = `<tr><td colspan="10" class="empty">Nenhum equipamento ou pedido de triagem aguardando peças.</td></tr>`;
     } else {
       triadosBody.innerHTML = filteredTriados.map(_renderPecaRow).join('');
     }
+  }
+  if(typeof window._renderTriadosPedidosPanel === 'function'){
+    window._renderTriadosPedidosPanel(q, filteredTriados.length);
   }
 
   // ── Lista principal: SELBs Aguardando Peças ──
@@ -7217,6 +7486,245 @@ function toggleSelbSolicitado(selb, checkboxEl){
 
 
 
+// ── Identifica se uma solicitação de peça pertence à Triagem (Complexa) ───────
+window._isSolicitacaoTriagem = function(p){
+  return !!(p && (p.triagem === true || p.tipo === 'triagem'));
+};
+
+// ── Renderiza os pedidos de peças feitos em Triagem dentro de
+//    EQUIPAMENTOS TRIADOS AGUARDANDO PEÇAS ────────────────────────────────────
+window._renderTriadosPedidosPanel = function(q, equipTriadosCount){
+  var grid       = document.getElementById('pecas-triados-pedidos-grid');
+  var wrap       = document.getElementById('pecas-triados-pedidos-wrap');
+  var pedBadge   = document.getElementById('pecas-triados-pedidos-count');
+  var totalBadge = document.getElementById('pecas-triados-count');
+  var tabWrap    = document.getElementById('pecas-triados-tabela-wrap');
+  var tabHdr     = document.getElementById('pecas-triados-tabela-hdr');
+  var btnMarcar  = document.getElementById('btn-marcar-triagem-lidas');
+  if(!grid || !wrap) return;
+
+  var qUp = (q !== undefined && q !== null)
+    ? String(q).toUpperCase()
+    : ((document.getElementById('pecas-search')?.value || '').toUpperCase());
+
+  var equipCount = (typeof equipTriadosCount === 'number')
+    ? equipTriadosCount
+    : (typeof window._lastTriadosEquipCount === 'number' ? window._lastTriadosEquipCount : 0);
+
+  var todas = Object.entries(_solicitacoesPecas || {});
+  var pendentesTri = todas
+    .filter(function(e){ return e[1] && !e[1].lida && window._isSolicitacaoTriagem(e[1]); })
+    .filter(function(e){
+      var p = e[1];
+      return !qUp
+        || (p.selb||'').toUpperCase().includes(qUp)
+        || (p.nome||'').toUpperCase().includes(qUp)
+        || (p.equipamento||'').toUpperCase().includes(qUp)
+        || (p.peca||'').toUpperCase().includes(qUp);
+    })
+    .sort(function(a,b){ return (a[1].ts||0) - (b[1].ts||0); });
+
+  var isAdmin = currentUser && currentUser.isAdmin;
+  if(pedBadge) pedBadge.textContent = pendentesTri.length;
+  if(btnMarcar) btnMarcar.style.display = (isAdmin && pendentesTri.length > 0) ? 'inline-block' : 'none';
+
+  if(totalBadge){
+    if(pendentesTri.length > 0 && equipCount > 0){
+      totalBadge.textContent = pendentesTri.length + ' ped. · ' + equipCount + ' equip.';
+    } else if(pendentesTri.length > 0){
+      totalBadge.textContent = String(pendentesTri.length);
+    } else {
+      totalBadge.textContent = String(equipCount);
+    }
+  }
+
+  if(!pendentesTri.length){
+    wrap.style.display = 'none';
+    grid.innerHTML = '';
+    if(tabWrap) tabWrap.style.display = '';
+    if(tabHdr)  tabHdr.style.display = 'none';
+    return;
+  }
+
+  wrap.style.display = 'block';
+  if(tabWrap) tabWrap.style.display = equipCount > 0 ? '' : 'none';
+  if(tabHdr)  tabHdr.style.display  = equipCount > 0 ? 'block' : 'none';
+
+  // Agrupa por SELB + UID (ordem de entrada: mais antigo primeiro)
+  var groups = {};
+  pendentesTri.forEach(function(entry){
+    var p = entry[1];
+    var key = (p.selb || 'SN') + '_' + (p.uid || '');
+    if(!groups[key]) groups[key] = { items: [], maxTs: 0, minTs: p.ts || 0 };
+    groups[key].items.push(entry);
+    if((p.ts || 0) > groups[key].maxTs) groups[key].maxTs = p.ts || 0;
+    if((p.ts || 0) < groups[key].minTs) groups[key].minTs = p.ts || 0;
+  });
+
+  var sortedKeys = Object.keys(groups).sort(function(a,b){
+    return (groups[a].minTs || 0) - (groups[b].minTs || 0);
+  });
+
+  grid.innerHTML = sortedKeys.map(function(gk){
+    var g          = groups[gk];
+    var first      = g.items[0][1];
+    var selb       = first.selb || '—';
+    var safeSelb   = String(selb).replace(/'/g, '');
+    var tempoAtras = typeof _tempoAtras === 'function' ? _tempoAtras(g.maxTs) : '—';
+
+    var itemsHtml = g.items.map(function(en){
+      var id     = en[0];
+      var p      = en[1];
+      var safeId = String(id).replace(/'/g, '');
+      var qtdLabel = (p.quantidade > 1)
+        ? '<span style="background:rgba(34,211,238,.18);color:#22d3ee;border:1px solid rgba(34,211,238,.45);border-radius:6px;font-size:10px;font-weight:800;padding:1px 7px;margin-left:4px">x' + p.quantidade + '</span>'
+        : '';
+      var obsHtml = (function(){
+        if(!p.obs) return '';
+        var cor = typeof window._tonerCorInfo === 'function' ? window._tonerCorInfo(p.obs) : null;
+        if(cor){
+          return '<div style="display:inline-flex;align-items:center;gap:5px;margin-top:6px;background:rgba(34,211,238,.1);border:1px solid rgba(34,211,238,.35);border-radius:7px;padding:3px 9px">'
+            + '<span style="font-size:12px;font-weight:800;color:#22d3ee">' + esc(p.obs.trim().toUpperCase()) + '</span>'
+            + '<span style="font-size:11px;color:#67e8f9;opacity:.95">= ' + esc(cor.label) + '</span>'
+            + '</div>';
+        }
+        return '<div style="font-size:12px;color:#67e8f9;font-weight:600;font-style:italic;margin-top:4px">"' + esc(p.obs) + '"</div>';
+      })();
+
+      var btnHtml = isAdmin ? (
+        '<div style="display:flex;align-items:center;gap:5px;margin-top:7px;flex-wrap:nowrap" onmousedown="event.stopPropagation()">'
+          + '<input id="bipe-' + safeId + '" type="text" placeholder="🔍 Bipe o código..." '
+            + 'onmousedown="event.stopPropagation()" '
+            + 'style="flex:1 1 60px;min-width:0;background:#090d16;border:1px solid rgba(34,211,238,.35);border-radius:8px;color:#ffffff;font-family:var(--font);font-size:11.5px;font-weight:600;padding:5px 8px;outline:none" '
+            + 'onkeydown="if(event.key===\'Enter\'){ event.preventDefault(); window.entregarPecaComCodigo(\'' + safeId + '\',\'' + safeSelb + '\'); }" />'
+          + '<button onclick="event.stopPropagation();window.entregarPecaComCodigo(\'' + safeId + '\',\'' + safeSelb + '\')" '
+            + 'style="background:rgba(61,214,140,.2);border:1px solid #3dd68c;border-radius:8px;color:#3dd68c;font-size:11px;font-weight:800;padding:5px 9px;cursor:pointer;white-space:nowrap;flex-shrink:0">✓ Entregar</button>'
+          + '<button onclick="event.stopPropagation();removerSolicitacaoPeca(\'' + safeId + '\',\'' + safeSelb + '\')" '
+            + 'style="background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.2);border-radius:8px;color:#ffffff;font-size:12px;font-weight:700;padding:5px 8px;cursor:pointer;flex-shrink:0">×</button>'
+        + '</div>'
+      ) : '';
+
+      return '<div class="bolsao-item" data-sol-id="' + safeId + '" style="background:rgba(0,0,0,.3);border:1px solid #000;box-shadow:inset 0 1px 0 rgba(255,255,255,.05);border-radius:9px;padding:7px 9px;margin-top:6px">'
+        + '<div class="bolsao-item-row">'
+          + '<span style="font-size:13px;font-weight:800;color:#22d3ee;letter-spacing:0.3px;line-height:1.25">🔩 ' + esc(p.peca || '—') + qtdLabel + '</span>'
+        + '</div>'
+        + obsHtml
+        + btnHtml
+      + '</div>';
+    }).join('');
+
+    return '<div style="background:#151c2c;border:1px solid rgba(34,211,238,.4);border-left:4px solid #22d3ee;border-radius:10px;padding:10px 11px;box-shadow:0 2px 8px rgba(0,0,0,.55);min-width:0">'
+      + '<div style="display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap">'
+        + '<div style="display:flex;align-items:center;gap:5px;flex-shrink:0">'
+          + '<div style="font-family:var(--mono);font-weight:800;color:#22d3ee;font-size:15px;letter-spacing:0.5px;white-space:nowrap">' + esc(selb) + '</div>'
+          + '<button data-selb="' + esc(selb) + '" onmousedown="event.stopPropagation()" onclick="event.stopPropagation();window._copiarSelb(this.dataset.selb,this)" title="Copiar SELB" style="background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.2);border-radius:5px;color:#ffffff;font-size:10px;font-weight:700;padding:2px 6px;cursor:pointer;line-height:1;flex-shrink:0">⎘</button>'
+          + '<span style="background:rgba(34,211,238,.15);border:1px solid rgba(34,211,238,.45);color:#22d3ee;border-radius:6px;font-size:9px;font-weight:800;padding:2px 6px">TRIAGEM</span>'
+        + '</div>'
+        + '<div style="display:flex;align-items:center;gap:4px;flex-shrink:0">'
+          + '<button onclick="imprimirEtiquetaAguardandoPecas(\'' + safeSelb + '\')" title="Imprimir etiqueta de peças deste SELB" style="background:rgba(232,121,249,.12);border:1px solid rgba(232,121,249,.4);border-radius:6px;color:#e879f9;font-size:10px;font-weight:700;padding:2px 6px;cursor:pointer;line-height:1.3">🏷️</button>'
+          + '<span style="font-size:10px;color:#ffffff;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);padding:2px 6px;border-radius:6px;white-space:nowrap;font-weight:600;line-height:1.3">⏱ ' + tempoAtras + '</span>'
+        + '</div>'
+      + '</div>'
+      + '<div style="font-size:12.5px;color:#ffffff;font-weight:700;margin-top:4px;line-height:1.25">' + esc(first.nome || '—') + ' <span style="color:#94a3b8;font-weight:600">· ' + esc(first.setor || '—') + '</span></div>'
+      + (first.equipamento ? '<div style="font-size:11px;color:#cbd5e1;font-weight:600;margin-top:2px;line-height:1.25">' + esc(first.equipamento) + '</div>' : '')
+      + itemsHtml
+    + '</div>';
+  }).join('');
+
+  if(typeof window._wireTriadosBipeInputs === 'function'){
+    requestAnimationFrame(window._wireTriadosBipeInputs);
+  }
+};
+
+async function marcarTodasTriagemLidas(){
+  if(!confirm('Marcar todos os pedidos de peças da Triagem como lidos?')) return;
+  const pendentes = Object.entries(_solicitacoesPecas || {}).filter(([,p]) => p && !p.lida && window._isSolicitacaoTriagem(p));
+  for(const [id, pData] of pendentes){
+    await _supa.from('solicitacoes_pecas').update({ lida: true, raw: { ...(pData || {}), lida: true } }).eq('id', id).catch(()=>{});
+    if(_solicitacoesPecas[id]) _solicitacoesPecas[id].lida = true;
+  }
+  atualizarBadgeTopbarPecas();
+  if(typeof window._renderTriadosPedidosPanel === 'function') window._renderTriadosPedidosPanel();
+}
+
+async function removerTriadoAgPecas(docId, dateKey, selb){
+  const user = typeof currentUser !== 'undefined' ? currentUser : null;
+  if(!user || (!user.isAdmin && user.sector !== 'PCP')){
+    alert('Apenas Admin ou PCP podem remover equipamentos desta lista.');
+    return;
+  }
+  const selbLabel = selb || '—';
+  let confirmado = false;
+  if(typeof window._labConfirm === 'function'){
+    confirmado = await window._labConfirm(
+      'Remover equipamento triado',
+      'Deseja remover o SELB <b>' + esc(selbLabel) + '</b> de <b>EQUIPAMENTOS TRIADOS AGUARDANDO PEÇAS</b>?<br><span style="color:var(--muted);font-size:12px">O registro sairá desta lista como cancelado (sem contabilizar na produção).</span>'
+    );
+  } else {
+    confirmado = confirm('Deseja remover o SELB "' + selbLabel + '" de EQUIPAMENTOS TRIADOS AGUARDANDO PEÇAS?\n\nO registro sairá desta lista como cancelado (sem contabilizar na produção).');
+  }
+  if(!confirmado) return;
+
+  try {
+    const patch = {
+      status: 'cancelado',
+      motivo: 'Removido de Equipamentos Triados Aguardando Peças por ' + (user.name || 'Admin'),
+      contarNoCard: false,
+      contarNoCardDia: null,
+      _removidoTriadoPor: user.name || 'Admin',
+      _removidoTriadoEm: Date.now()
+    };
+    await dbUpdateHistory(docId, dateKey, patch);
+    await _supa.from('history').update({ status: 'cancelado' }).eq('id', docId).catch(()=>{});
+
+    // Atualiza caches locais imediatamente
+    const h = history.find(x => x._docId === docId);
+    if(h) Object.assign(h, patch);
+    if(Array.isArray(_consultaRecords)){
+      const c = _consultaRecords.find(x => x._docId === docId);
+      if(c) Object.assign(c, patch);
+    }
+
+    // Remove do FluxoLAB (se ainda estiver em algum bolsão)
+    const selbNorm = (selb || (h && h.selb) || '').trim();
+    if(selbNorm && typeof fluxolabRemoveSelbGlobal === 'function'){
+      fluxolabRemoveSelbGlobal(selbNorm).catch(e => console.warn('[FluxoLAB] Erro ao remover SELB triado:', e));
+    }
+
+    // Marca como removidas/lidas eventuais solicitações pendentes de triagem desse SELB
+    if(selbNorm && typeof _solicitacoesPecas !== 'undefined' && _solicitacoesPecas){
+      const selbUp = selbNorm.toUpperCase();
+      const pendentesTri = Object.entries(_solicitacoesPecas).filter(([, p]) =>
+        p && !p.lida && window._isSolicitacaoTriagem(p) && String(p.selb || '').trim().toUpperCase() === selbUp
+      );
+      for(const [solId, pData] of pendentesTri){
+        const rawAtualizado = {
+          ...(pData || {}),
+          lida: true,
+          cancelada: true,
+          removida: true,
+          removidaEm: Date.now(),
+          removidaPor: user.name || 'Admin'
+        };
+        await _supa.from('solicitacoes_pecas').update({ lida: true, raw: rawAtualizado }).eq('id', solId).catch(()=>{});
+        if(_solicitacoesPecas[solId]) Object.assign(_solicitacoesPecas[solId], rawAtualizado);
+      }
+    }
+
+    renderPecasView();
+    if(h && h.uid && document.getElementById('card-' + h.uid) && typeof renderCard === 'function') renderCard(h.uid);
+    if(document.getElementById('view-consulta')?.classList.contains('active') && typeof renderConsulta === 'function') renderConsulta();
+    if(typeof atualizarBadgeTopbarPecas === 'function') atualizarBadgeTopbarPecas();
+    updateSummary();
+    if(typeof _mostrarToastMovPrint === 'function'){
+      _mostrarToastMovPrint('🗑️ SELB ' + selbLabel + ' removido de Equipamentos Triados Aguardando Peças');
+    }
+  } catch(e){
+    console.error('Erro ao remover equipamento triado:', e);
+    alert('Erro ao remover equipamento: ' + (e.message || 'tente novamente.'));
+  }
+}
+
 // ── Renderiza o painel de alertas de solicitações pendentes ────────────────
 function _renderSolicitacoesPanel(panelId, q){
   var panel = document.getElementById(panelId);
@@ -7224,7 +7732,7 @@ function _renderSolicitacoesPanel(panelId, q){
 
   var todas = Object.entries(_solicitacoesPecas || {});
   var pendentes = todas
-    .filter(function(e){ return !e[1].lida; })
+    .filter(function(e){ return !e[1].lida && !(typeof window._isSolicitacaoTriagem === 'function' && window._isSolicitacaoTriagem(e[1])); })
     .filter(function(e){ var p=e[1]; return !q || (p.selb||'').toUpperCase().includes(q) || (p.nome||'').toUpperCase().includes(q); })
     .sort(function(a,b){ return (b[1].ts||0) - (a[1].ts||0); });
 
@@ -7670,7 +8178,13 @@ async function startSolicitacoesPecasListener(){
     }
     const { data } = await q;
     const novo = {};
-    (data || []).forEach(r => { novo[r.id] = r.raw || r; });
+    (data || []).forEach(r => {
+      const rec = (r.raw && typeof r.raw === 'object') ? { ...r.raw } : { ...r };
+      if (r.tipo && !rec.tipo) rec.tipo = r.tipo;
+      if (rec.tipo === 'triagem') rec.triagem = true;
+      if (r.lida !== undefined) rec.lida = r.lida;
+      novo[r.id] = rec;
+    });
     if(currentUser && currentUser.isAdmin && _pecasIdsConhecidos !== null){
       const idsNovos = Object.keys(novo).filter(id => !_pecasIdsConhecidos.has(id));
       if(idsNovos.length > 0){
@@ -7695,6 +8209,7 @@ async function startSolicitacoesPecasListener(){
     if (document.getElementById('view-pecas')?.classList.contains('active')) {
       const q = (document.getElementById('pecas-search')?.value || '').toUpperCase();
       _renderSolicitacoesPanel('pecas-solicitacoes-panel', q);
+      if (typeof window._renderTriadosPedidosPanel === 'function') window._renderTriadosPedidosPanel(q);
     }
     if (document.getElementById('subview-pecas-a')?.style.display !== 'none') {
       const q = (document.getElementById('pecas-a-search')?.value || '').toUpperCase();
@@ -7748,7 +8263,11 @@ async function startSolicitacoesPecasListener(){
              }
           }
         }
-        _solicitacoesPecas[id] = row.raw || row;
+        const _recDelta = (row.raw && typeof row.raw === 'object') ? { ...row.raw } : { ...row };
+        if (row.tipo && !_recDelta.tipo) _recDelta.tipo = row.tipo;
+        if (_recDelta.tipo === 'triagem') _recDelta.triagem = true;
+        if (row.lida !== undefined) _recDelta.lida = row.lida;
+        _solicitacoesPecas[id] = _recDelta;
       }
     } catch (e) { return _reloadSolicitacoes(); } // fallback seguro
     atualizarNotifPecasAdmin();
@@ -7757,6 +8276,7 @@ async function startSolicitacoesPecasListener(){
     if (document.getElementById('view-pecas')?.classList.contains('active')) {
       const q = (document.getElementById('pecas-search')?.value || '').toUpperCase();
       _renderSolicitacoesPanel('pecas-solicitacoes-panel', q);
+      if (typeof window._renderTriadosPedidosPanel === 'function') window._renderTriadosPedidosPanel(q);
     }
     if (document.getElementById('subview-pecas-a')?.style.display !== 'none') {
       const q = (document.getElementById('pecas-a-search')?.value || '').toUpperCase();
@@ -8176,11 +8696,28 @@ async function confirmarSolicitarPeca(){
   }
 
   try {
+    const hAtivo = history.find(h => h.uid === uid && h.selb === selb &&
+      (h.status === 'running' || h.status === 'paused'));
+    const isTriagemSol = !!(
+      s.triagem ||
+      (hAtivo && (hAtivo.triagem === true || hAtivo.destinoInicio === 'triagem'))
+    );
+
     // 1. Insere as solicitações de peças no Supabase e atualiza cache local
     const promises = _mspLista.map(it => {
-      const sol = { selb, equipamento: equipName, peca: it.peca, quantidade: it.quantidade, obs: it.obs||'', uid, nome: u.name, setor: u.sector, ts: now, lida: false };
+      const sol = {
+        selb, equipamento: equipName, peca: it.peca, quantidade: it.quantidade, obs: it.obs||'',
+        uid, nome: u.name, setor: u.sector, ts: now, lida: false,
+        ...(isTriagemSol ? { tipo: 'triagem', triagem: true } : {})
+      };
+      const rowInsert = {
+        selb, equipamento: equipName, peca: it.peca, quantidade: it.quantidade, obs: it.obs||'',
+        uid, nome: u.name, setor: u.sector, ts: now, lida: false,
+        ...(isTriagemSol ? { tipo: 'triagem' } : {}),
+        raw: sol
+      };
       // Executa o insert normal (sem .select() para evitar erro 401 de leitura por falta de permissão)
-      const promise = _supa.from('solicitacoes_pecas').insert({ ...sol, raw: sol });
+      const promise = _supa.from('solicitacoes_pecas').insert(rowInsert);
       
       // Injeta na cache local imediatamente usando um ID temporário (para a tela atualizar instantaneamente)
       if(typeof _solicitacoesPecas !== 'undefined'){
@@ -8193,8 +8730,6 @@ async function confirmarSolicitarPeca(){
 
     // 2. Registra a solicitação no history como comentário (sem pausar o SELB)
     //    O operador continua trabalhando normalmente — a solicitação é só informativa.
-    const hAtivo = history.find(h => h.uid === uid && h.selb === selb &&
-      (h.status === 'running' || h.status === 'paused'));
     if(hAtivo && hAtivo._docId && hAtivo._dateKey){
       // Salva comentário com as peças solicitadas no history (sem mudar status)
       const pecasTexto = _mspLista.map(it => `${it.peca}${it.quantidade>1?' x'+it.quantidade:''}${it.obs?' ('+it.obs+')':''}`).join(', ');
@@ -8564,7 +9099,7 @@ async function removerSolicitacaoPeca(id, selb){
   }
 }
 async function marcarTodasPecasLidas(){
-  const pendentes=Object.entries(_solicitacoesPecas).filter(([,p])=>!p.lida);
+  const pendentes=Object.entries(_solicitacoesPecas).filter(([,p])=>!p.lida && !(typeof window._isSolicitacaoTriagem === 'function' && window._isSolicitacaoTriagem(p)));
   for(const [id] of pendentes) await _supa.from('solicitacoes_pecas').update({ lida: true, raw: {...(_solicitacoesPecas[id]||{}), lida:true} }).eq('id', id).catch(()=>{});
 }
 
@@ -11785,11 +12320,12 @@ function _calcBreakMsFull(fromMs, toMs){
   for(let d = new Date(dayStart); d <= dayEnd; d.setDate(d.getDate()+1)){
     const baseMs = d.getTime();
     const dayOfWeek = d.getDay(); // 0=Dom, 6=Sab
+    const sc = getScheduleFor(d); // expediente vigente neste dia
     
     if(dayOfWeek === 0 || dayOfWeek === 6){
       // Fim de semana: todo o horário de expediente é considerado "break" (não trabalhado)
-      const wsMs = baseMs + (SCHEDULE.work.start[0]*3600 + SCHEDULE.work.start[1]*60)*1000;
-      const weMs = baseMs + (SCHEDULE.work.end[0]*3600 + SCHEDULE.work.end[1]*60)*1000;
+      const wsMs = baseMs + (sc.work.start[0]*3600 + sc.work.start[1]*60)*1000;
+      const weMs = baseMs + (sc.work.end[0]*3600 + sc.work.end[1]*60)*1000;
       
       // Fora do expediente (já descontado abaixo pelo pre e pos)
       // Mas no fim de semana, o período de expediente [wsMs, weMs] também deve ser descontado.
@@ -11797,7 +12333,7 @@ function _calcBreakMsFull(fromMs, toMs){
       if(i_e > i_s) total += (i_e - i_s);
     } else {
       // Intervalos (café, almoço, etc.) - apenas dias de semana
-      for(const b of SCHEDULE.breaks){
+      for(const b of sc.breaks){
         const bsMs = baseMs + (b.start[0]*3600 + b.start[1]*60)*1000;
         const beMs = baseMs + (b.end[0]*3600   + b.end[1]*60)*1000;
         const i_s  = Math.max(fromMs, bsMs), i_e = Math.min(toMs, beMs);
@@ -11807,12 +12343,12 @@ function _calcBreakMsFull(fromMs, toMs){
     
     // Fora do expediente (Madrugada/Noite) - sempre descontado
     // Antes do expediente
-    const wsMs = baseMs + (SCHEDULE.work.start[0]*3600 + SCHEDULE.work.start[1]*60)*1000;
+    const wsMs = baseMs + (sc.work.start[0]*3600 + sc.work.start[1]*60)*1000;
     const pre_s = Math.max(fromMs, baseMs), pre_e = Math.min(toMs, wsMs);
     if(pre_e > pre_s) total += (pre_e - pre_s);
     
     // Após expediente
-    const weMs = baseMs + (SCHEDULE.work.end[0]*3600 + SCHEDULE.work.end[1]*60)*1000;
+    const weMs = baseMs + (sc.work.end[0]*3600 + sc.work.end[1]*60)*1000;
     const pos_s = Math.max(fromMs, weMs), pos_e = Math.min(toMs, baseMs+86400000);
     if(pos_e > pos_s) total += (pos_e - pos_s);
   }
@@ -16643,7 +17179,7 @@ function renderRelatorios(){
       if(s>=e) return 0;
       let t=0;
       const base=new Date(s); base.setHours(0,0,0,0); const bMs=base.getTime();
-      for(const b of SCHEDULE.breaks){
+      for(const b of getScheduleFor(base).breaks){
         const bs=bMs+(b.start[0]*60+b.start[1])*60000;
         const be=bMs+(b.end[0]*60+b.end[1])*60000;
         t+=Math.max(0,Math.min(e,be)-Math.max(s,bs));
@@ -18591,13 +19127,13 @@ function openZerarDia(){
 }
 
 async function confirmarZerarDia(){
-  // Só permite zerar após o fim do expediente (17:30) ou antes do início (07:30)
+  // Só permite zerar após o fim do expediente ou antes do início (horário vigente hoje)
   const now = nowMins();
-  const workStart = toMins(7,30);
-  const workEnd   = toMins(17,30);
+  const workStart = toMins(...SCHEDULE.work.start);
+  const workEnd   = toMins(...SCHEDULE.work.end);
   const dentroDoExpediente = now >= workStart && now < workEnd;
   if(dentroDoExpediente){
-    alert('⚠️ Não é possível zerar o dia durante o expediente.\n\nEssa operação só está disponível após as 17:30 ou antes das 07:30.');
+    alert('⚠️ Não é possível zerar o dia durante o expediente.\n\nEssa operação só está disponível após as ' + fmtSchedHM(SCHEDULE.work.end) + ' ou antes das ' + fmtSchedHM(SCHEDULE.work.start) + '.');
     closeModal('modal-zerar');
     return;
   }
@@ -18687,20 +19223,75 @@ function closeModal(id){
 // ════════════════════════════════════════
 // SCHEDULE ENGINE
 // ════════════════════════════════════════
+// Horários do expediente por VIGÊNCIA. Cada versão vale a partir da data "from"
+// (AAAA-MM-DD, horário local). Os cálculos de dias passados (relatórios, duração
+// líquida de SELBs, ritmo de liberadas) usam o horário que valia NAQUELE dia, então
+// trocar o expediente não altera os números do histórico.
+// Para mudar o horário de novo no futuro: basta acrescentar uma nova versão no fim.
+// (function declaration → disponível em qualquer ponto do arquivo, sem TDZ)
+function _getScheduleVersions(){
+  if(_getScheduleVersions._v) return _getScheduleVersions._v;
+  _getScheduleVersions._v = [
+    { // Expediente antigo: 07:30 às 17:30
+      from: '0000-01-01',
+      work:   { start: [7,30],  end: [17,30] },
+      breaks: [
+        { name:'Café da manhã',  icon:'☕', start:[9,30],  end:[9,45]  },
+        { name:'Almoço',         icon:'🍽️', start:[13,0], end:[14,12] },
+        { name:'Café da tarde',  icon:'☕', start:[16,0], end:[16,15] },
+      ],
+      // Expectativa de máquinas ao longo do dia (Montagem/Limpeza: meta 10; Complexa: meta 1)
+      slots: [['07:30','08:25'],['08:25','09:20'],['09:20','10:15'],['10:15','11:10'],['11:10','12:05'],['12:05','13:00'],
+              ['14:12','15:01'],['15:01','15:50'],['15:50','16:40'],['16:40','17:30']],
+      slotsComplexa: [['07:30','17:30']]
+    },
+    { // Novo expediente a partir de 16/12/2026: 06:00 às 15:30 (8h líquidas)
+      from: '2026-12-16',
+      work:   { start: [6,0],  end: [15,30] },
+      breaks: [
+        { name:'Café da manhã',  icon:'☕', start:[8,0],   end:[8,15]  },
+        { name:'Almoço',         icon:'🍽️', start:[11,0],  end:[12,0]  },
+        { name:'Café da tarde',  icon:'☕', start:[13,45], end:[14,0]  },
+      ],
+      // 6 máquinas antes do almoço (06:00–11:00, compensando café 08:00–08:15)
+      // e 4 depois (12:00–13:45 e 14:00–15:30, pulando café 13:45–14:00)
+      slots: [['06:00','06:48'],['06:48','07:36'],['07:36','08:39'],['08:39','09:26'],['09:26','10:13'],['10:13','11:00'],
+              ['12:00','12:52'],['12:52','13:45'],['14:00','14:45'],['14:45','15:30']],
+      slotsComplexa: [['06:00','15:30']]
+    }
+  ];
+  return _getScheduleVersions._v;
+}
+// Retorna o expediente vigente na data informada (Date, timestamp ou vazio = hoje)
+function getScheduleFor(d){
+  const dt = (d instanceof Date) ? d : new Date(d == null ? Date.now() : d);
+  const key = isNaN(dt.getTime()) ? '' :
+    dt.getFullYear() + '-' + String(dt.getMonth()+1).padStart(2,'0') + '-' + String(dt.getDate()).padStart(2,'0');
+  const vs = _getScheduleVersions();
+  let cur = vs[0];
+  for(const v of vs){ if(key && key >= v.from) cur = v; }
+  return cur;
+}
+// Grade de expectativa de máquinas do setor no dia: [{start:'HH:MM', end:'HH:MM', label}]
+function getMachineSlots(sector, d){
+  const sc = getScheduleFor(d);
+  const arr = sector === 'COMPLEXA' ? sc.slotsComplexa : sc.slots;
+  return arr.map((p, i) => ({ start: p[0], end: p[1], label: 'Máquina ' + (i + 1) }));
+}
+// "HH:MM" a partir de [h, m]
+function fmtSchedHM(hm){ return String(hm[0]).padStart(2,'0') + ':' + String(hm[1]).padStart(2,'0'); }
+
+// SCHEDULE sempre reflete o expediente de HOJE (troca sozinho na virada do dia)
 const SCHEDULE = {
-  work:   { start: [7,30],  end: [17,30] },
-  breaks: [
-    { name:'Café da manhã',  icon:'☕', start:[9,30],  end:[9,45]  },
-    { name:'Almoço',         icon:'🍽️', start:[13,0], end:[14,12] },
-    { name:'Café da tarde',  icon:'☕', start:[16,0], end:[16,15] },
-  ]
+  get work(){ return getScheduleFor(new Date()).work; },
+  get breaks(){ return getScheduleFor(new Date()).breaks; }
 };
 let scheduleOverride=false; // admin dismissed the overlay manually
 
 /**
  * Calcula segundos líquidos trabalhados entre startMs e endMs,
  * descontando automaticamente:
- *  - tempo fora do expediente (antes de 07:30 e após 17:30)
+ *  - tempo fora do expediente (antes do início e após o fim do expediente do dia)
  *  - breaks programados (café, almoço, etc.)
  * Percorre dia a dia para suportar SELBs que cruzam a meia-noite.
  */
@@ -18803,9 +19394,11 @@ function showScheduleOverlay(state){
   const isWeekend = (day === 0 || day === 6);
 
   if(isWeekend){
+    // Próxima segunda-feira (usa o expediente vigente naquele dia)
+    const nextMon = new Date(); nextMon.setDate(nextMon.getDate() + ((8 - day) % 7 || 7));
     document.getElementById('sov-icon').textContent='📅';
     document.getElementById('sov-title').textContent='Fim de semana';
-    document.getElementById('sov-sub').textContent='O sistema retoma na segunda-feira às 07:30';
+    document.getElementById('sov-sub').textContent='O sistema retoma na segunda-feira às ' + fmtSchedHM(getScheduleFor(nextMon).work.start);
     document.getElementById('sov-countdown').textContent='—';
     if(overlayCountdownInterval){ clearInterval(overlayCountdownInterval); overlayCountdownInterval=null; }
   } else if(state.type==='break'){
@@ -18820,12 +19413,12 @@ function showScheduleOverlay(state){
   } else if(state.type==='before'){
     document.getElementById('sov-icon').textContent='🌅';
     document.getElementById('sov-title').textContent='Expediente ainda não iniciado';
-    document.getElementById('sov-sub').textContent='O expediente começa às 07:30';
-    startOverlayCountdown(7,30);
+    document.getElementById('sov-sub').textContent='O expediente começa às ' + fmtSchedHM(SCHEDULE.work.start);
+    startOverlayCountdown(SCHEDULE.work.start[0], SCHEDULE.work.start[1]);
   } else {
     document.getElementById('sov-icon').textContent='🌙';
     document.getElementById('sov-title').textContent='Expediente encerrado';
-    document.getElementById('sov-sub').textContent='O expediente foi até às 17:30';
+    document.getElementById('sov-sub').textContent='O expediente foi até às ' + fmtSchedHM(SCHEDULE.work.end);
     document.getElementById('sov-countdown').textContent='—';
     if(overlayCountdownInterval){ clearInterval(overlayCountdownInterval); overlayCountdownInterval=null; }
   }
@@ -19149,7 +19742,7 @@ function liveClock(){
     // qualquer dado muda no banco — inclusive pausas/retomadas de outras abas/máquinas.
     // Polling manual era redundante e gerava leituras desnecessárias no Supabase.
 
-    // ── Auditoria de bolsões às 17:15 ────────────────────────────────────────
+    // ── Auditoria de bolsões (15 min antes do fim do expediente) ────────────────────────────────────────
     // Varre o FluxoLAB e remove qualquer SELB do setor DESMEMBRAMENTO que tenha
     // sido finalizado (status 'ok' ou 'scrap') no dia mas permaneceu nos bolsões.
     // Roda apenas uma vez por dia (chave no localStorage inclui a data).
@@ -19157,7 +19750,10 @@ function liveClock(){
       (function _auditoriaBolsoesDesmem(){
         const now  = new Date();
         const hhmm = String(now.getHours()).padStart(2,'0') + ':' + String(now.getMinutes()).padStart(2,'0');
-        if(hhmm < '17:15') return; // ainda não chegou o horário
+        // 15 min antes do fim do expediente vigente (antes 17:15; a partir de 16/12/2026 15:15)
+        const _we = getScheduleFor(now).work.end, _am = _we[0]*60 + _we[1] - 15;
+        const auditHHMM = String(Math.floor(_am/60)).padStart(2,'0') + ':' + String(_am%60).padStart(2,'0');
+        if(hhmm < auditHHMM) return; // ainda não chegou o horário
         const dateStr = now.toISOString().slice(0,10); // YYYY-MM-DD
         const lsKey   = 'audit_desmem_' + dateStr;
         if(localStorage.getItem(lsKey)) return; // já rodou hoje
@@ -19188,13 +19784,13 @@ function liveClock(){
         });
 
         if(!selbsNoBolsao.length){
-          console.info('[Auditoria 17:15] Bolsões OK — nenhum SELB do Desmembramento encontrado solto.');
+          console.info('[Auditoria ' + auditHHMM + '] Bolsões OK — nenhum SELB do Desmembramento encontrado solto.');
           return;
         }
 
         // Remove cada SELB encontrado e registra no log do FluxoLAB
         const uniqueSelbsFound = [...new Set(selbsNoBolsao.map(x => x.code))];
-        console.warn('[Auditoria 17:15] SELBs do Desmembramento encontrados nos bolsões — removendo:', uniqueSelbsFound);
+        console.warn('[Auditoria ' + auditHHMM + '] SELBs do Desmembramento encontrados nos bolsões — removendo:', uniqueSelbsFound);
 
         Promise.allSettled(
           uniqueSelbsFound.map(code =>
@@ -19202,16 +19798,16 @@ function liveClock(){
               .then(() => {
                 const bolsaoEncontrado = selbsNoBolsao.find(x => x.code === code)?.bolsao || '?';
                 const equipNome = (typeof getEquipName === 'function' ? getEquipName(code) : '') || '';
-                _fluxolabLogEntry(code, bolsaoEncontrado, '— (auditoria 17h15)', equipNome);
-                console.info('[Auditoria 17:15] Removido:', code, 'do bolsão', bolsaoEncontrado);
+                _fluxolabLogEntry(code, bolsaoEncontrado, '— (auditoria ' + auditHHMM.replace(':','h') + ')', equipNome);
+                console.info('[Auditoria ' + auditHHMM + '] Removido:', code, 'do bolsão', bolsaoEncontrado);
               })
-              .catch(e => console.warn('[Auditoria 17:15] Erro ao remover', code, e))
+              .catch(e => console.warn('[Auditoria ' + auditHHMM + '] Erro ao remover', code, e))
           )
         ).then(results => {
           const removidos  = results.filter(r => r.status === 'fulfilled').length;
           const erros      = results.filter(r => r.status === 'rejected').length;
-          const msg = `✅ Auditoria 17:15 concluída: ${removidos} SELB(s) removido(s) dos bolsões` + (erros ? ` · ${erros} erro(s)` : '') + '.';
-          console.info('[Auditoria 17:15]', msg);
+          const msg = `✅ Auditoria ${auditHHMM} concluída: ${removidos} SELB(s) removido(s) dos bolsões` + (erros ? ` · ${erros} erro(s)` : '') + '.';
+          console.info('[Auditoria ' + auditHHMM + ']', msg);
           // Notifica admin via banner suave (reutiliza _labPopup se disponível)
           if(typeof window._labPopup === 'function'){
             window._labPopup('Auditoria de Bolsões', msg, removidos > 0 ? 'aviso' : 'ok');
@@ -21673,6 +22269,7 @@ async function _initQualListener(){
     if (typeof window._pvcRenderModalTable === 'function' && document.getElementById('pvc-modal') && document.getElementById('pvc-modal').style.display === 'flex') { window._pvcRenderModalTable(); }
     const _vGL = document.getElementById('view-gaiola-lab');
     const _vQL = document.getElementById('view-qualidade');
+    window._qualRegLoaded = true;
     if((_vGL && _vGL.classList.contains('active')) || (_vQL && _vQL.classList.contains('active'))) renderQualRegistros();
     if(typeof updateSummary === 'function') updateSummary();
   }
@@ -21813,6 +22410,7 @@ function stopQualListener(){
   if(window._qualRtHandle) window._qualRtHandle.unregister();
   window._qualRtHandle = null;
   window._qualListenerStarted = false;
+  window._qualRegLoaded = false;
 }
 // Removida inicialização global incondicional de _initQualListener para economizar egress.
 // Agora é chamado apenas após o login e restrito por perfil (Admin, Qualidade, PCP, Desmembramento).
@@ -24741,6 +25339,7 @@ function renderQualRegistros(){
   const dashLibEl = document.getElementById('dash-liberadas-total');
   if(dashLibEl) dashLibEl.textContent = _qualLiberadosHojeCount();
   if(typeof _atualizarRitmoLiberadasDashboard === 'function') _atualizarRitmoLiberadasDashboard();
+  if(typeof _tvgRenderLibBar === 'function') _tvgRenderLibBar();
 
   const baseFiltered = allValues.filter(r => {
     if(targetDateStr && r.data !== targetDateStr) return false;
@@ -34567,13 +35166,21 @@ window._bolsaoDrop = function(ev, targetBolsao){
   if(!groupKey) return;
   window._bolsaoLocks[groupKey] = targetBolsao;
   window._saveBolsaoLocks();
-  if(document.getElementById('view-pecas')?.classList.contains('active')) window._renderSolicitacoesPanel('pecas-solicitacoes-panel','');
+  if(document.getElementById('view-pecas')?.classList.contains('active')){
+    var qPecas = (document.getElementById('pecas-search')?.value || '').toUpperCase();
+    window._renderSolicitacoesPanel('pecas-solicitacoes-panel', qPecas);
+    if(typeof window._renderTriadosPedidosPanel === 'function') window._renderTriadosPedidosPanel(qPecas);
+  }
   if(document.getElementById('subview-pecas-a')?.style.display !== 'none') window._renderSolicitacoesPanel('pecas-a-solicitacoes-panel','');
 };
 window._bolsaoUnlock = function(groupKey){
   delete window._bolsaoLocks[groupKey];
   window._saveBolsaoLocks();
-  if(document.getElementById('view-pecas')?.classList.contains('active')) window._renderSolicitacoesPanel('pecas-solicitacoes-panel','');
+  if(document.getElementById('view-pecas')?.classList.contains('active')){
+    var qPecas = (document.getElementById('pecas-search')?.value || '').toUpperCase();
+    window._renderSolicitacoesPanel('pecas-solicitacoes-panel', qPecas);
+    if(typeof window._renderTriadosPedidosPanel === 'function') window._renderTriadosPedidosPanel(qPecas);
+  }
   if(document.getElementById('subview-pecas-a')?.style.display !== 'none') window._renderSolicitacoesPanel('pecas-a-solicitacoes-panel','');
 };
 
@@ -34618,7 +35225,7 @@ window._bolsaoUnlock = function(groupKey){
     '.bolsao-col-stock,.bolsao-col-pedido{background:#0d1320;border:1px dashed rgba(0,229,255,.3)}'+
     '.bolsao-col-stock.drop-hover,.bolsao-col-pedido.drop-hover{background:#111a2d;border-color:rgba(0,229,255,.75)}'+
     '.bolsao-item-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}'+
-    '.bolsao-card .cod-sugerido-wrap{max-width:100%;margin-left:0!important}'+
+    '.bolsao-card .cod-sugerido-wrap,#pecas-triados-pedidos-grid .cod-sugerido-wrap{max-width:100%;margin-left:0!important}'+
     '@media (max-width:768px){.bolsao-col,.bolsao-col.bolsao-col-empty{flex:0 0 260px;min-width:240px;max-width:none;opacity:1}}';
   document.head.appendChild(st);
 })();
@@ -34646,7 +35253,7 @@ window._renderSolicitacoesPanel = function(panelId, q){
 
   var todas = Object.entries(_solicitacoesPecas || {});
   var pendentes = todas
-    .filter(function(e){ return !e[1].lida; })
+    .filter(function(e){ return !e[1].lida && !(typeof window._isSolicitacaoTriagem === 'function' && window._isSolicitacaoTriagem(e[1])); })
     .filter(function(e){
       var p = e[1];
       return !q || (p.selb||'').toUpperCase().includes(q) || (p.nome||'').toUpperCase().includes(q);
@@ -35037,7 +35644,12 @@ if(!window._bolsoesTick){
     _autoRemoveRetornoEstoque();
 
     if(typeof window._renderSolicitacoesPanel !== 'function') return;
-    if(document.getElementById('view-pecas')?.classList.contains('active')) window._renderSolicitacoesPanel('pecas-solicitacoes-panel','');
+    if(document.getElementById('view-pecas')?.classList.contains('active')){
+      window._renderSolicitacoesPanel('pecas-solicitacoes-panel','');
+      var triGrid = document.getElementById('pecas-triados-pedidos-grid');
+      var focusedInTri = triGrid && document.activeElement && triGrid.contains(document.activeElement);
+      if(!focusedInTri && typeof window._renderTriadosPedidosPanel === 'function') window._renderTriadosPedidosPanel();
+    }
     if(document.getElementById('subview-pecas-a')?.style.display !== 'none') window._renderSolicitacoesPanel('pecas-a-solicitacoes-panel','');
   }, 60000);
 }
@@ -35081,7 +35693,11 @@ window._refreshSolicitacoesPecasUI = function(id, patch){
   atualizarNotifPecasAdmin();
   atualizarBadgeTopbarPecas();
   if(currentUser && !currentUser.isAdmin) atualizarOpPecaPendente(currentUser.id);
-  if(document.getElementById('view-pecas')?.classList.contains('active')) window._renderSolicitacoesPanel('pecas-solicitacoes-panel','');
+  if(document.getElementById('view-pecas')?.classList.contains('active')){
+    var qPecas = (document.getElementById('pecas-search')?.value || '').toUpperCase();
+    window._renderSolicitacoesPanel('pecas-solicitacoes-panel', qPecas);
+    if(typeof window._renderTriadosPedidosPanel === 'function') window._renderTriadosPedidosPanel(qPecas);
+  }
   if(document.getElementById('subview-pecas-a')?.style.display !== 'none') window._renderSolicitacoesPanel('pecas-a-solicitacoes-panel','');
   if(document.getElementById('view-solicitacoes')?.classList.contains('active') && typeof renderSolicitacoesDoDia==='function') renderSolicitacoesDoDia();
 };
@@ -37621,6 +38237,7 @@ async function imprimirEtiquetaPersonalizada(forcarNavegador){
   function _wireAll() {
     document.querySelectorAll('input[id^="bipe-"]').forEach(_patchOne);
   }
+  window._wireTriadosBipeInputs = _wireAll;
 
   /* Hook no render para reaplicar após cada atualização */
   if (typeof window._renderSolicitacoesPanel === 'function') {
@@ -38426,6 +39043,7 @@ window._copiarSelb = function (selb, btn) {
       for(var id in src){
         var p = src[id];
         if(!p) continue;
+        if(typeof window._isSolicitacaoTriagem === 'function' && window._isSolicitacaoTriagem(p)) continue;
         var selb = (p.selb || '').toString().trim();
         if(!selb) continue;
         if(presentes[selb.toUpperCase()]) continue;
@@ -39408,12 +40026,14 @@ async function biparSalvarTudo(){
 }
 
 // ════════════════════════════════════════════════════════════
-// ATUALIZAÇÃO OBRIGATÓRIA (07:30)
-// Força o reload da página às 7:30 da manhã para limpar bugs de sessão antiga
+// ATUALIZAÇÃO OBRIGATÓRIA (início do expediente)
+// Força o reload da página no início do expediente vigente (06:00 a partir de 16/12/2026)
+// para limpar bugs de sessão antiga
 // ════════════════════════════════════════════════════════════
 setInterval(function() {
   const now = new Date();
-  const threshold = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 7, 30, 0, 0).getTime();
+  const ws = getScheduleFor(now).work.start;
+  const threshold = new Date(now.getFullYear(), now.getMonth(), now.getDate(), ws[0], ws[1], 0, 0).getTime();
   
   if (now.getTime() >= threshold && window._labBootTs < threshold) {
     const modalForce = document.getElementById('modal-force-reload');
