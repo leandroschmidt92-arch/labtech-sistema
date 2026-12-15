@@ -4522,7 +4522,7 @@ function renderCard(uid){
   const metaDia = (u.sector === 'COMPLEXA') ? 1 : 10;
   
   // Lógica de Agendamento: 10 máquinas distribuídas no expediente vigente
-  // (a partir de 16/12/2026: 06:00–11:00 e 12:00–15:30 — ver _getScheduleVersions)
+  // (a partir de 16/12/2026: 06:00–11:30 e 12:30–15:24 — ver _getScheduleVersions)
   const MACHINE_SCHEDULE = getMachineSlots(u.sector);
 
   const now = new Date();
@@ -6657,7 +6657,7 @@ function _calcHorasTrabalhadasExpedienteDiaSecs(targetDateStr) {
   }
 
   const baseMs = baseDate.getTime();
-  // Expediente vigente no dia consultado (06:00–15:30 a partir de 16/12/2026; antes 07:30–17:30)
+  // Expediente vigente no dia consultado (06:00–15:24 a partir de 16/12/2026; antes 07:30–17:30)
   const scDia  = getScheduleFor(baseDate);
   const wsConf = scDia.work.start;
   const weConf = scDia.work.end;
@@ -19245,19 +19245,19 @@ function _getScheduleVersions(){
               ['14:12','15:01'],['15:01','15:50'],['15:50','16:40'],['16:40','17:30']],
       slotsComplexa: [['07:30','17:30']]
     },
-    { // Novo expediente a partir de 16/12/2026: 06:00 às 15:30 (8h líquidas)
+    { // Novo expediente a partir de 16/12/2026: 06:00 às 15:24 (7h54 líquidas)
       from: '2026-12-16',
-      work:   { start: [6,0],  end: [15,30] },
+      work:   { start: [6,0],  end: [15,24] },
       breaks: [
         { name:'Café da manhã',  icon:'☕', start:[8,0],   end:[8,15]  },
-        { name:'Almoço',         icon:'🍽️', start:[11,0],  end:[12,0]  },
+        { name:'Almoço',         icon:'🍽️', start:[11,30], end:[12,30] },
         { name:'Café da tarde',  icon:'☕', start:[13,45], end:[14,0]  },
       ],
-      // 6 máquinas antes do almoço (06:00–11:00, compensando café 08:00–08:15)
-      // e 4 depois (12:00–13:45 e 14:00–15:30, pulando café 13:45–14:00)
-      slots: [['06:00','06:48'],['06:48','07:36'],['07:36','08:39'],['08:39','09:26'],['09:26','10:13'],['10:13','11:00'],
-              ['12:00','12:52'],['12:52','13:45'],['14:00','14:45'],['14:45','15:30']],
-      slotsComplexa: [['06:00','15:30']]
+      // 7 máquinas antes do almoço (06:00–11:30, 45 min líquidos cada, compensando café 08:00–08:15)
+      // e 3 depois (12:30–15:24, 53 min líquidos cada, compensando café 13:45–14:00)
+      slots: [['06:00','06:45'],['06:45','07:30'],['07:30','08:30'],['08:30','09:15'],['09:15','10:00'],['10:00','10:45'],['10:45','11:30'],
+              ['12:30','13:23'],['13:23','14:31'],['14:31','15:24']],
+      slotsComplexa: [['06:00','15:24']]
     }
   ];
   return _getScheduleVersions._v;
@@ -19750,7 +19750,7 @@ function liveClock(){
       (function _auditoriaBolsoesDesmem(){
         const now  = new Date();
         const hhmm = String(now.getHours()).padStart(2,'0') + ':' + String(now.getMinutes()).padStart(2,'0');
-        // 15 min antes do fim do expediente vigente (antes 17:15; a partir de 16/12/2026 15:15)
+        // 15 min antes do fim do expediente vigente (antes 17:15; a partir de 16/12/2026 15:09)
         const _we = getScheduleFor(now).work.end, _am = _we[0]*60 + _we[1] - 15;
         const auditHHMM = String(Math.floor(_am/60)).padStart(2,'0') + ':' + String(_am%60).padStart(2,'0');
         if(hhmm < auditHHMM) return; // ainda não chegou o horário
