@@ -3687,10 +3687,48 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
           <input class="sinp" id="qual-reg-date-filter" type="date" onchange="qualOnDateFilterChange()" style="width:145px;color:var(--text);padding:6px 10px;font-size:12px">
         </div>
         <input class="sinp" id="qual-reg-search" placeholder="BUSCAR SELB..." oninput="qualOnBuscaInput()" style="width:160px">
-        <button onclick="renderQualRegistros()" style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--muted);font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer">🔄 Atualizar</button>
+        <button type="button" id="qual-btn-atalho-60d" onclick="qualFocarBusca60d()" style="background:rgba(167,139,250,.13);border:1px solid rgba(167,139,250,.45);border-radius:9px;color:#c4b5fd;font-family:var(--font);font-size:12px;font-weight:700;padding:8px 13px;cursor:pointer;display:flex;align-items:center;gap:5px" title="Abrir/ocultar busca nos últimos 90 dias">🗓️ 90 dias</button>
+        <button onclick="qualAtualizarRegistros()" style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--muted);font-family:var(--font);font-size:12px;font-weight:600;padding:8px 16px;cursor:pointer">🔄 Atualizar</button>
         <button onclick="copiarSelbsQualidade()" style="background:rgba(74,222,128,.13);border:1px solid rgba(74,222,128,.4);border-radius:9px;color:#4ade80;font-family:var(--font);font-size:12px;font-weight:700;padding:8px 16px;cursor:pointer;display:flex;align-items:center;gap:6px" title="Copia todos os SELBs visíveis na tabela abaixo">📋 Copiar SELBs</button>
         <button onclick="abrirRelatorioUsuariosQual()" style="background:rgba(167,139,250,.13);border:1px solid rgba(167,139,250,.4);border-radius:9px;color:#a78bfa;font-family:var(--font);font-size:12px;font-weight:700;padding:8px 16px;cursor:pointer;display:flex;align-items:center;gap:6px">📊 Ver Relatório por Usuário</button>
       </div>
+    </div>
+
+    <!-- Caixa específica (oculta por padrão no topo; abre ao clicar no badge "90 dias") -->
+    <div id="qual-60d-box" style="display:none;margin-bottom:18px;padding:12px 16px;background:linear-gradient(135deg, rgba(167,139,250,0.10), rgba(56,189,248,0.06));border:1px solid rgba(167,139,250,0.4);border-radius:12px;transition:border-color .15s, box-shadow .15s">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span style="font-size:12px;font-weight:800;color:#c4b5fd;display:inline-flex;align-items:center;gap:6px;letter-spacing:.02em">
+            🗓️ Consulta — Últimos 90 dias
+          </span>
+          <span id="qual-60d-range-pill" style="font-size:10.5px;font-weight:600;color:var(--muted);background:rgba(255,255,255,0.05);border:1px solid var(--border2);border-radius:99px;padding:2px 9px">
+            Busca direta no histórico de 90 dias
+          </span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;justify-content:flex-end;min-width:260px">
+          <input class="sinp" id="qual-60d-search" type="search"
+            placeholder="SELB, equipamento, pedido ou responsável..."
+            oninput="qualOn60dSearchInput()"
+            onkeydown="if(event.key==='Enter'){event.preventDefault();qualBuscar60dAgora();}"
+            style="flex:1;min-width:240px;max-width:460px;padding:7px 11px;font-size:12px;border-color:rgba(167,139,250,0.4)">
+          <button type="button" id="qual-60d-btn-buscar" onclick="qualBuscar60dAgora()"
+            style="background:rgba(167,139,250,0.18);border:1px solid rgba(167,139,250,0.5);border-radius:8px;color:#c4b5fd;font-family:var(--font);font-size:11.5px;font-weight:700;padding:7px 13px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:5px"
+            title="Pesquisar no banco de dados nos últimos 90 dias">
+            🔎 Buscar 90d
+          </button>
+          <button type="button" id="qual-60d-btn-todos" onclick="qualToggleExibirTodos60d()"
+            style="background:rgba(56,189,248,0.13);border:1px solid rgba(56,189,248,0.42);border-radius:8px;color:#38bdf8;font-family:var(--font);font-size:11.5px;font-weight:700;padding:7px 13px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:5px"
+            title="Carrega e exibe todos os registros dos últimos 90 dias na tabela">
+            📋 Exibir todos (90 dias)
+          </button>
+          <button type="button" id="qual-60d-btn-sair" onclick="qualSairModo60d()"
+            style="background:rgba(255,255,255,0.06);border:1px solid var(--border2);border-radius:8px;color:var(--muted);font-family:var(--font);font-size:11.5px;font-weight:700;padding:7px 12px;cursor:pointer;white-space:nowrap"
+            title="Fechar barra e voltar para o filtro de data normal">
+            ✕ Fechar
+          </button>
+        </div>
+      </div>
+      <div id="qual-60d-status" style="display:none;margin-top:9px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);font-size:11.5px;color:var(--muted);align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px"></div>
     </div>
 
     <!-- Painel: quem trabalhou nesse SELB (busca ignora filtro de data) -->
@@ -4123,7 +4161,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
         <h1 style="font-size:22px;font-weight:800;margin:0 0 4px;letter-spacing:-.02em">🔬 FluxoLAB</h1>
         <div style="font-size:12px;color:var(--muted)">Rastreamento em tempo real · atualizado via Supabase</div>
       </div>
-      <div style="display:flex;align-items:center;gap:10px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <div id="fluxolab-last-update" style="font-size:11px;color:var(--muted)"></div>
         <button onclick="fluxolabForceRefresh()" style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--muted);font-family:var(--font);font-size:12px;font-weight:600;padding:7px 14px;cursor:pointer">↺ Atualizar</button>
         <button id="btn-fluxolab-varrer" onclick="fluxolabVarrerBolsoes()" style="background:rgba(16,185,129,.12);border:1px solid rgba(16,185,129,.4);border-radius:9px;color:var(--accent);font-family:var(--font);font-size:12px;font-weight:600;padding:7px 14px;cursor:pointer" title="Procura o mesmo SELB em mais de um bolsão e mantém apenas o registro mais recente">🧹 Varrer bolsões</button>
@@ -4132,6 +4170,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
           📋 Log
           <span id="fluxolab-log-badge" style="display:none;position:absolute;top:-6px;right:-6px;background:#22d3ee;color:#000;font-size:9px;font-weight:900;border-radius:10px;padding:1px 5px;min-width:16px;text-align:center;line-height:16px;pointer-events:none"></span>
         </button>
+        <button id="btn-fluxolab-limpar-todos" onclick="fluxolabAbrirLimparTodos()" style="display:none;background:rgba(242,87,87,.14);border:1px solid rgba(242,87,87,.45);border-radius:9px;color:var(--danger,#ef4444);font-family:var(--font);font-size:12px;font-weight:700;padding:7px 14px;cursor:pointer" title="Remove todos os SELBs de todos os bolsões (somente Admin — exige comentário)">🗑️ Limpar todos os bolsões</button>
         <button id="btn-fluxolab-admin-toggle" onclick="fluxolabToggleAdminPanel()" style="display:none;background:rgba(167,139,250,.12);border:1px solid rgba(167,139,250,.4);border-radius:9px;color:var(--purple);font-family:var(--font);font-size:12px;font-weight:600;padding:7px 14px;cursor:pointer">⚙️ Admin</button>
       </div>
     </div>
@@ -4285,6 +4324,10 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
             <input id="flab-admin-remove-selb" class="inp" placeholder="Código SELB" style="flex:1;margin-bottom:0;font-family:var(--mono);font-weight:600;font-size:13px" />
             <button onclick="fluxolabAdminRemoveSelb()" style="background:rgba(242,87,87,.15);border:1px solid rgba(242,87,87,.4);color:var(--danger);border-radius:9px;font-family:var(--font);font-size:12px;font-weight:700;padding:0 14px;cursor:pointer;height:42px;white-space:nowrap">Remover</button>
           </div>
+          <div style="border-top:1px solid var(--border);margin:14px 0 12px"></div>
+          <div style="font-size:11px;font-weight:700;color:var(--danger,#ef4444);letter-spacing:.06em;text-transform:uppercase;margin-bottom:6px">🗑️ Limpeza Geral (Admin)</div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:10px">Remove todos os SELBs de todos os bolsões (comentário obrigatório)</div>
+          <button onclick="fluxolabAbrirLimparTodos()" style="width:100%;background:rgba(242,87,87,.15);border:1px solid rgba(242,87,87,.45);color:var(--danger,#ef4444);border-radius:9px;font-family:var(--font);font-size:12px;font-weight:700;padding:9px 14px;cursor:pointer">🗑️ Limpar todos os bolsões</button>
         </div>
       </div>
 
@@ -5701,7 +5744,7 @@ input[type=checkbox].sol-check:checked::after{content:'✓';position:absolute;in
 
         <h3 style="color:#10b981;font-size:16px;margin-bottom:8px;font-weight:600">⏸️ 2. Pausas e Retomadas</h3>
         <p style="color:var(--muted);margin-bottom:20px;margin-top:0">
-          O sistema possui pausas programadas (Café da manhã, Almoço, Café da tarde, Fim do expediente). O tempo é paralisado e não contabilizado na sua produtividade.
+          O sistema possui pausas programadas (Café da manhã 08:00–08:20, Almoço 11:30–12:30 e Fim do expediente). O tempo é paralisado e não contabilizado na sua produtividade.
         </p>
 
         <h3 style="color:#10b981;font-size:16px;margin-bottom:8px;font-weight:600">📦 3. Aguardando Peças</h3>

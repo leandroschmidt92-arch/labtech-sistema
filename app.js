@@ -323,6 +323,7 @@ function _fluxolabRenderLog() {
       manual:        { label: 'Manual',        color: '#f5a623' },
       auditoria:     { label: 'Auditoria',     color: '#a78bfa' },
       personalizada: { label: 'Personalizada', color: '#e879f9' },
+      limpeza_geral: { label: 'Limpeza Geral', color: '#ef4444' },
       movimentacao:  { label: 'Movimentação',  color: 'var(--muted)' },
     };
     const RES_META = {
@@ -359,7 +360,7 @@ function _fluxolabRenderLog() {
         <span style="font-size:10px;font-weight:600;color:${paraColor}">${paraLabel}</span>
       </div>
       <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">${badges}</div>
-      ${entry.obs ? `<div style="font-size:10px;color:var(--muted);font-style:italic">"${entry.obs}"</div>` : ''}
+      ${entry.obs ? `<div style="font-size:10px;color:var(--muted);font-style:italic;white-space:pre-wrap;word-break:break-word">"${String(entry.obs).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}"</div>` : ''}
       <div style="font-size:10px;color:var(--muted)">por ${entry.user || '?'}</div>
     </div>`;
   }).join('');
@@ -3117,6 +3118,16 @@ function logout(){
     _supa.auth.signOut().catch(()=>{});
   }
   currentUser=null; pv=''; updPD();
+  try {
+    const _bLimpar = document.getElementById('btn-fluxolab-limpar-todos');
+    if (_bLimpar) _bLimpar.style.display = 'none';
+    const _bAdm = document.getElementById('btn-fluxolab-admin-toggle');
+    if (_bAdm) _bAdm.style.display = 'none';
+    const _pAdm = document.getElementById('fluxolab-admin-panel');
+    if (_pAdm) _pAdm.style.display = 'none';
+    const _mLimpar = document.getElementById('modal-fluxolab-limpar-todos');
+    if (_mLimpar) _mLimpar.remove();
+  } catch (e) {}
   _historyReady = false;
   _consultaDateKey = null;
   _consultaRecords = [];
@@ -9060,6 +9071,10 @@ async function entregarPeca(id, selb){
   }
 }
 async function removerSolicitacaoPeca(id, selb){
+  if(window._labBaixaLoteEstado && window._labBaixaLoteEstado.ids && window._labBaixaLoteEstado.ids.has(id)){
+    alert('Aguarde a conclusão do "Baixar Tudo" antes de remover esta peça.');
+    return;
+  }
   if(!confirm('Deseja remover esta solicitação de peça do SELB ' + (selb || '') + ' dos bolsões pendentes?\n\nO item sairá da fila pendente, mas será mantido salvo no histórico e nos relatórios de peças solicitadas.')) return;
   try {
     const atual = _solicitacoesPecas[id] || {};
@@ -19258,6 +19273,19 @@ function _getScheduleVersions(){
       slots: [['06:00','06:45'],['06:45','07:30'],['07:30','08:30'],['08:30','09:15'],['09:15','10:00'],['10:00','10:45'],['10:45','11:30'],
               ['12:30','13:23'],['13:23','14:31'],['14:31','15:24']],
       slotsComplexa: [['06:00','15:24']]
+    },
+    { // Ajuste de pausas a partir de 23/12/2026: Café da manhã 08:00–08:20, Almoço 11:30–12:30, sem Café da tarde (8h04 líquidas)
+      from: '2026-12-23',
+      work:   { start: [6,0],  end: [15,24] },
+      breaks: [
+        { name:'Café da manhã',  icon:'☕', start:[8,0],   end:[8,20]  },
+        { name:'Almoço',         icon:'🍽️', start:[11,30], end:[12,30] },
+      ],
+      // 7 máquinas antes do almoço (06:00–11:30, ~44 min líquidos cada, compensando café 08:00–08:20)
+      // e 3 depois (12:30–15:24, 58 min líquidos cada, sem café da tarde)
+      slots: [['06:00','06:44'],['06:44','07:28'],['07:28','08:32'],['08:32','09:16'],['09:16','10:01'],['10:01','10:46'],['10:46','11:30'],
+              ['12:30','13:28'],['13:28','14:26'],['14:26','15:24']],
+      slotsComplexa: [['06:00','15:24']]
     }
   ];
   return _getScheduleVersions._v;
@@ -22168,7 +22196,9 @@ let _qualRegistros = {};  // cache local
 // direto no Supabase (faixa de ts do dia, horário local) e mesclamos no cache.
 window._qualDiasExtras = window._qualDiasExtras || new Set();
 
-function _qualIngestRow(r){
+const _QUAL_REG_COLS = 'id, ts, raw, selb, equipamento, serie, sku, contador_pb, contador_color, obs, responsavel, uid, date_key';
+
+function _qualParseRow(r){
   let rec = r.raw;
   if(typeof rec === 'string'){ try { rec = JSON.parse(rec); } catch(e){ rec = null; } }
   if(!rec || typeof rec !== 'object'){
@@ -22186,15 +22216,565 @@ function _qualIngestRow(r){
   }
   if(r.etiqueta_impressa !== undefined) rec.etiqueta_impressa = r.etiqueta_impressa;
   if(r.chamado_aberto !== undefined) rec.chamado_aberto = r.chamado_aberto;
-  _qualRegistros[r.id] = rec;
+  if(r.contador_pb != null && rec.contador_pb == null) rec.contador_pb = r.contador_pb;
+  if(r.contador_color !== undefined && rec.contador_color === undefined) rec.contador_color = r.contador_color;
+  return rec;
 }
+
+function _qualIngestRow(r){
+  const rec = _qualParseRow(r);
+  _qualRegistros[r.id] = rec;
+  return rec;
+}
+
+// ════════════════════════════════════════════════════════════════════
+// QUALIDADE — Consulta específica dos Últimos 90 dias (sob demanda)
+// Fica oculta no topo da tela e abre ao clicar no badge "90 dias".
+// Mantém _qualRegistros leve (500 recentes) para não inflar egress nem
+// alterar KPIs diários/outros relatórios; armazena os registros buscados
+// dos últimos 90 dias em _qual60dStore para que todas as ações da linha
+// (etiqueta, folha, fotos, contador, pedido, chamado, exclusão) funcionem.
+// ════════════════════════════════════════════════════════════════════
+const _QUAL_60D_DIAS = 90;
+const _QUAL_60D_PAGE_SIZE = 1000;
+const _QUAL_60D_MAX_PAGES = 15;
+const _QUAL_60D_CACHE_TTL_MS = 5 * 60 * 1000;
+
+window._qual60dStore = window._qual60dStore || {};
+window._qual60dState = window._qual60dState || {
+  open: false,
+  active: false,
+  mode: 'idle',      // 'idle' | 'search' | 'all'
+  query: '',
+  loading: false,
+  loadedCount: 0,
+  error: null,
+  results: [],
+  allCache: null,    // { map: { [id]: rec }, loadedAt: number, cutoffTs: number }
+  token: 0
+};
+let _qual60dDebounceTimer = null;
+
+function _qualEscHtml(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+function _qualNormSearchText(s){
+  return String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+}
+
+function _qual60dCutoffInfo(){
+  const ini = new Date();
+  ini.setHours(0, 0, 0, 0);
+  ini.setDate(ini.getDate() - _QUAL_60D_DIAS);
+  return { ts: ini.getTime(), label: ini.toLocaleDateString('pt-BR') };
+}
+
+function _qual60dMatchLocal(rec, qRaw){
+  if(!rec) return false;
+  const qNorm = _qualNormSearchText(qRaw).trim();
+  if(!qNorm) return true;
+  const campos = [
+    rec.selb,
+    rec.equipamento,
+    rec.pedido,
+    rec.responsavel,
+    rec.obs,
+    rec.serie,
+    rec.sku,
+    rec.data
+  ];
+  return campos.some(v => v && _qualNormSearchText(v).includes(qNorm));
+}
+
+function _qualGetReg(id){
+  if(!id) return null;
+  if(typeof _qualRegistros !== 'undefined' && _qualRegistros && _qualRegistros[id]) return _qualRegistros[id];
+  if(window._qual60dStore && window._qual60dStore[id]) return window._qual60dStore[id];
+  const st = window._qual60dState;
+  if(st && st.allCache && st.allCache.map && st.allCache.map[id]) return st.allCache.map[id];
+  return null;
+}
+
+function _qualSyncRegLocal(id, rec){
+  if(!id || !rec) return;
+  const normalized = { ...rec, id: rec.id || id };
+  if(typeof _qualRegistros !== 'undefined' && _qualRegistros && _qualRegistros[id]){
+    _qualRegistros[id] = normalized;
+  }
+  if(window._qual60dStore && window._qual60dStore[id]){
+    window._qual60dStore[id] = normalized;
+  }
+  const st = window._qual60dState;
+  if(st){
+    if(st.allCache && st.allCache.map && st.allCache.map[id]){
+      st.allCache.map[id] = normalized;
+    }
+    if(Array.isArray(st.results) && st.results.length){
+      const idx = st.results.findIndex(r => r && (r._id === id || r.id === id));
+      if(idx >= 0) st.results[idx] = { ...normalized, _id: id };
+    }
+  }
+}
+
+function _qualDeleteRegLocal(id){
+  if(!id) return;
+  if(typeof _qualRegistros !== 'undefined' && _qualRegistros && _qualRegistros[id]){
+    delete _qualRegistros[id];
+  }
+  if(window._qual60dStore && window._qual60dStore[id]){
+    delete window._qual60dStore[id];
+  }
+  const st = window._qual60dState;
+  if(st){
+    if(st.allCache && st.allCache.map && st.allCache.map[id]){
+      delete st.allCache.map[id];
+    }
+    if(Array.isArray(st.results) && st.results.length){
+      st.results = st.results.filter(r => r && r._id !== id && r.id !== id);
+    }
+  }
+}
+
+function _qual60dUpdateUI(){
+  const st = window._qual60dState;
+  const cutoff = _qual60dCutoffInfo();
+  const box = document.getElementById('qual-60d-box');
+  const pill = document.getElementById('qual-60d-range-pill');
+  const btnTodos = document.getElementById('qual-60d-btn-todos');
+  const btnSair = document.getElementById('qual-60d-btn-sair');
+  const statusEl = document.getElementById('qual-60d-status');
+  const btnAtalho = document.getElementById('qual-btn-atalho-60d');
+
+  if(pill){
+    pill.textContent = `${cutoff.label} até hoje`;
+  }
+  if(box){
+    const visivel = !!(st.open || st.active);
+    box.style.display = visivel ? 'block' : 'none';
+    if(st.active){
+      box.style.borderColor = 'rgba(167,139,250,0.75)';
+      box.style.boxShadow = '0 0 0 1px rgba(167,139,250,0.35), 0 8px 24px rgba(167,139,250,0.12)';
+    } else {
+      box.style.borderColor = 'rgba(167,139,250,0.4)';
+      box.style.boxShadow = '';
+    }
+  }
+  if(btnAtalho){
+    if(st.open || st.active){
+      btnAtalho.style.background = 'rgba(167,139,250,0.28)';
+      btnAtalho.style.borderColor = 'rgba(167,139,250,0.85)';
+      btnAtalho.style.color = '#fff';
+    } else {
+      btnAtalho.style.background = 'rgba(167,139,250,.13)';
+      btnAtalho.style.borderColor = 'rgba(167,139,250,.45)';
+      btnAtalho.style.color = '#c4b5fd';
+    }
+  }
+  if(btnTodos){
+    if(st.loading && st.mode === 'all'){
+      btnTodos.textContent = '⏳ Carregando 90d...';
+      btnTodos.disabled = true;
+      btnTodos.style.opacity = '.7';
+    } else if(st.active && st.mode === 'all'){
+      btnTodos.textContent = '✓ Exibindo 90 dias';
+      btnTodos.disabled = false;
+      btnTodos.style.opacity = '1';
+      btnTodos.style.background = 'rgba(56,189,248,0.25)';
+      btnTodos.style.borderColor = 'rgba(56,189,248,0.75)';
+      btnTodos.style.color = '#e0f2fe';
+    } else {
+      btnTodos.textContent = '📋 Exibir todos (90 dias)';
+      btnTodos.disabled = false;
+      btnTodos.style.opacity = '1';
+      btnTodos.style.background = 'rgba(56,189,248,0.13)';
+      btnTodos.style.borderColor = 'rgba(56,189,248,0.42)';
+      btnTodos.style.color = '#38bdf8';
+    }
+  }
+  if(btnSair){
+    if(st.active){
+      btnSair.textContent = '✕ Voltar ao dia';
+      btnSair.style.background = 'rgba(239,68,68,0.12)';
+      btnSair.style.borderColor = 'rgba(239,68,68,0.4)';
+      btnSair.style.color = '#fca5a5';
+    } else {
+      btnSair.textContent = '✕ Fechar';
+      btnSair.style.background = 'rgba(255,255,255,0.06)';
+      btnSair.style.borderColor = 'var(--border2)';
+      btnSair.style.color = 'var(--muted)';
+    }
+  }
+  if(statusEl){
+    if(st.loading){
+      const prog = st.loadedCount > 0 ? ` (${st.loadedCount.toLocaleString('pt-BR')} carregados...)` : '';
+      const msg = st.mode === 'all'
+        ? `⏳ Carregando todos os registros dos últimos ${_QUAL_60D_DIAS} dias${prog}`
+        : `⏳ Buscando "${_qualEscHtml(st.query)}" nos últimos ${_QUAL_60D_DIAS} dias${prog}`;
+      statusEl.style.display = 'flex';
+      statusEl.innerHTML = `<span style="color:#38bdf8;font-weight:700">${msg}</span>`;
+    } else if(st.error){
+      statusEl.style.display = 'flex';
+      statusEl.innerHTML = `
+        <span style="color:var(--danger);font-weight:700">⚠️ ${_qualEscHtml(st.error)}</span>
+        <button type="button" onclick="qualAtualizarRegistros()" style="background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.4);border-radius:6px;color:#fca5a5;font-size:11px;font-weight:700;padding:3px 10px;cursor:pointer">🔄 Tentar novamente</button>`;
+    } else if(st.active){
+      const cnt = st.results.length;
+      const cntFmt = cnt.toLocaleString('pt-BR');
+      const detalhe = st.query
+        ? `para <b style="color:#c4b5fd">"${_qualEscHtml(st.query)}"</b> nos últimos ${_QUAL_60D_DIAS} dias (${cutoff.label} – hoje)`
+        : `nos últimos ${_QUAL_60D_DIAS} dias (${cutoff.label} – hoje)`;
+      const irTabelaBtn = cnt > 0
+        ? `<button type="button" onclick="document.getElementById('qual-reg-table')?.scrollIntoView({behavior:'smooth',block:'start'})" style="background:rgba(74,222,128,0.14);border:1px solid rgba(74,222,128,0.4);border-radius:6px;color:#4ade80;font-size:11px;font-weight:700;padding:3px 10px;cursor:pointer;white-space:nowrap">⬇️ Ver na tabela</button>`
+        : '';
+      statusEl.style.display = 'flex';
+      statusEl.innerHTML = `
+        <span><b style="color:#4ade80">${cntFmt}</b> registro${cnt !== 1 ? 's' : ''} exibido${cnt !== 1 ? 's' : ''} ${detalhe}</span>
+        <span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:10.5px;color:var(--muted)">Filtro de data do topo pausado enquanto a consulta de ${_QUAL_60D_DIAS} dias está ativa</span>${irTabelaBtn}</span>`;
+    } else if(st.hint){
+      statusEl.style.display = 'flex';
+      statusEl.innerHTML = `<span style="color:var(--muted)">${_qualEscHtml(st.hint)}</span>`;
+    } else {
+      statusEl.style.display = 'none';
+      statusEl.innerHTML = '';
+    }
+  }
+}
+
+async function _qual60dQuerySearchFromDb(qRaw, token){
+  const st = window._qual60dState;
+  const cutoff = _qual60dCutoffInfo().ts;
+  const safeQ = String(qRaw || '').trim().replace(/[(),*"\\%]/g, ' ').replace(/\s+/g, ' ').trim();
+  if(!safeQ) return [];
+
+  const pat = `"*${safeQ}*"`;
+  const baseOrCols = ['selb', 'equipamento', 'responsavel', 'obs', 'serie', 'sku'];
+  const fullOrClause = [...baseOrCols, 'raw->>pedido'].map(c => `${c}.ilike.${pat}`).join(',');
+
+  const fetchPages = async (buildQuery) => {
+    const out = [];
+    for(let page = 0; page < 5; page++){
+      if(token !== st.token) return null;
+      const from = page * _QUAL_60D_PAGE_SIZE;
+      const to = from + _QUAL_60D_PAGE_SIZE - 1;
+      const { data, error } = await buildQuery().range(from, to);
+      if(error) throw error;
+      if(token !== st.token) return null;
+      const rows = data || [];
+      out.push(...rows);
+      if(rows.length < _QUAL_60D_PAGE_SIZE) break;
+    }
+    return out;
+  };
+
+  let rawRows = null;
+  try {
+    rawRows = await fetchPages(() =>
+      _supaAuthed().from('qualidade_registros')
+        .select(_QUAL_REG_COLS)
+        .gte('ts', cutoff)
+        .or(fullOrClause)
+        .order('ts', { ascending: false })
+    );
+  } catch(errOr){
+    // Fallback: se o PostgREST rejeitar raw->>pedido dentro de .or(), busca em paralelo
+    console.warn('[Qualidade 60d] Fallback na busca OR:', errOr);
+    const simpleOr = baseOrCols.map(c => `${c}.ilike.${pat}`).join(',');
+    const [r1, r2] = await Promise.all([
+      fetchPages(() =>
+        _supaAuthed().from('qualidade_registros')
+          .select(_QUAL_REG_COLS)
+          .gte('ts', cutoff)
+          .or(simpleOr)
+          .order('ts', { ascending: false })
+      ),
+      fetchPages(() =>
+        _supaAuthed().from('qualidade_registros')
+          .select(_QUAL_REG_COLS)
+          .gte('ts', cutoff)
+          .filter('raw->>pedido', 'ilike', `%${safeQ}%`)
+          .order('ts', { ascending: false })
+      ).catch(() => [])
+    ]);
+    if(r1 === null || token !== st.token) return null;
+    const dedup = new Map();
+    [...(r1 || []), ...(r2 || [])].forEach(row => { if(row && row.id) dedup.set(row.id, row); });
+    rawRows = Array.from(dedup.values()).sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
+  }
+
+  if(rawRows === null || token !== st.token) return null;
+  const parsed = [];
+  rawRows.forEach(r => {
+    const rec = _qualParseRow(r);
+    window._qual60dStore[r.id] = rec;
+    parsed.push({ ...rec, _id: r.id });
+  });
+  return parsed;
+}
+
+async function _qual60dFetchAllFromDb(forceRefresh, token){
+  const st = window._qual60dState;
+  const cutoff = _qual60dCutoffInfo().ts;
+  const cacheOk = !forceRefresh
+    && st.allCache
+    && st.allCache.map
+    && (Date.now() - st.allCache.loadedAt < _QUAL_60D_CACHE_TTL_MS)
+    && st.allCache.cutoffTs <= cutoff + 86400000;
+
+  if(cacheOk){
+    return Object.entries(st.allCache.map).map(([id, rec]) => ({ ...rec, _id: id }));
+  }
+
+  const map = {};
+  let total = 0;
+  for(let page = 0; page < _QUAL_60D_MAX_PAGES; page++){
+    if(token !== st.token) return null;
+    const from = page * _QUAL_60D_PAGE_SIZE;
+    const to = from + _QUAL_60D_PAGE_SIZE - 1;
+    const { data, error } = await _supaAuthed()
+      .from('qualidade_registros')
+      .select(_QUAL_REG_COLS)
+      .gte('ts', cutoff)
+      .order('ts', { ascending: false })
+      .range(from, to);
+    if(error) throw error;
+    if(token !== st.token) return null;
+    const rows = data || [];
+    rows.forEach(r => {
+      const rec = _qualParseRow(r);
+      map[r.id] = rec;
+      window._qual60dStore[r.id] = rec;
+    });
+    total += rows.length;
+    st.loadedCount = total;
+    _qual60dUpdateUI();
+    if(rows.length < _QUAL_60D_PAGE_SIZE) break;
+  }
+
+  st.allCache = { map, loadedAt: Date.now(), cutoffTs: cutoff };
+  return Object.entries(map).map(([id, rec]) => ({ ...rec, _id: id }));
+}
+
+async function _qualExecutarBusca60d(qRaw, forceRefresh){
+  const st = window._qual60dState;
+  const q = String(qRaw || '').trim();
+  if(!q){
+    qualSairModo60d();
+    return;
+  }
+
+  // Desativa filtros rápidos dos cards do dia para não ocultar resultados dos 60 dias
+  window._qualFilterChamado = false;
+  window._qualFilterConcluidos = false;
+  window._qualFilterPendentes = false;
+
+  const token = ++st.token;
+  st.open = true;
+  st.active = true;
+  st.mode = 'search';
+  st.query = q;
+  st.hint = '';
+  st.error = null;
+  st.loadedCount = 0;
+
+  // Se o cache completo dos 90 dias já está fresco em memória, filtra instantaneamente (0 egress)
+  const cacheOk = !forceRefresh
+    && st.allCache
+    && st.allCache.map
+    && (Date.now() - st.allCache.loadedAt < _QUAL_60D_CACHE_TTL_MS);
+
+  if(cacheOk){
+    st.loading = false;
+    st.results = Object.entries(st.allCache.map)
+      .map(([id, rec]) => ({ ...rec, _id: id }))
+      .filter(r => _qual60dMatchLocal(r, q))
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    window._qualPageLimit = 25;
+    _qual60dUpdateUI();
+    renderQualRegistros();
+    return;
+  }
+
+  st.loading = true;
+  st.results = [];
+  window._qualPageLimit = 25;
+  _qual60dUpdateUI();
+  renderQualRegistros();
+
+  try {
+    const res = await _qual60dQuerySearchFromDb(q, token);
+    if(res === null || token !== st.token) return;
+    st.loading = false;
+    st.results = res;
+    _qual60dUpdateUI();
+    renderQualRegistros();
+  } catch(err){
+    if(token !== st.token) return;
+    console.error('[Qualidade 90d] Erro na busca:', err);
+    st.loading = false;
+    st.error = `Não foi possível buscar nos últimos ${_QUAL_60D_DIAS} dias. Tente novamente.`;
+    _qual60dUpdateUI();
+    renderQualRegistros();
+  }
+}
+
+window.qualFocarBusca60d = function(){
+  const st = window._qual60dState;
+  if(st.open || st.active){
+    qualSairModo60d(false, false);
+    return;
+  }
+  st.open = true;
+  _qual60dUpdateUI();
+  const inp = document.getElementById('qual-60d-search');
+  if(inp) setTimeout(() => inp.focus(), 60);
+};
+
+window.qualOn60dSearchInput = function(){
+  const st = window._qual60dState;
+  const q = (document.getElementById('qual-60d-search')?.value || '').trim();
+  clearTimeout(_qual60dDebounceTimer);
+
+  // Se já estamos exibindo todos os 90 dias em cache, filtra instantaneamente
+  if(st.active && st.mode === 'all' && st.allCache && st.allCache.map){
+    st.query = q;
+    st.hint = '';
+    const allArr = Object.entries(st.allCache.map).map(([id, rec]) => ({ ...rec, _id: id }));
+    st.results = (q ? allArr.filter(r => _qual60dMatchLocal(r, q)) : allArr)
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    window._qualPageLimit = 25;
+    _qual60dUpdateUI();
+    renderQualRegistros();
+    return;
+  }
+
+  if(!q){
+    qualSairModo60d(false, true);
+    return;
+  }
+
+  if(q.length < 2){
+    st.hint = `Digite pelo menos 2 caracteres (ou pressione Enter) para buscar nos últimos ${_QUAL_60D_DIAS} dias.`;
+    _qual60dUpdateUI();
+    return;
+  }
+
+  st.hint = '';
+  _qual60dDebounceTimer = setTimeout(() => {
+    _qualExecutarBusca60d(q, false);
+  }, 380);
+};
+
+window.qualBuscar60dAgora = function(forceRefresh){
+  clearTimeout(_qual60dDebounceTimer);
+  const st = window._qual60dState;
+  const inp = document.getElementById('qual-60d-search');
+  const q = (inp?.value || '').trim();
+  if(!q){
+    if(st.active && st.mode === 'all'){
+      return qualToggleExibirTodos60d(true);
+    }
+    st.hint = `Digite um SELB, equipamento, pedido ou responsável — ou clique em "Exibir todos (${_QUAL_60D_DIAS} dias)".`;
+    _qual60dUpdateUI();
+    if(inp) inp.focus();
+    return;
+  }
+  if(st.active && st.mode === 'all' && !forceRefresh && st.allCache && st.allCache.map){
+    st.query = q;
+    st.results = Object.entries(st.allCache.map)
+      .map(([id, rec]) => ({ ...rec, _id: id }))
+      .filter(r => _qual60dMatchLocal(r, q))
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    window._qualPageLimit = 25;
+    _qual60dUpdateUI();
+    renderQualRegistros();
+    return;
+  }
+  return _qualExecutarBusca60d(q, !!forceRefresh);
+};
+
+window.qualToggleExibirTodos60d = async function(forceRefresh){
+  clearTimeout(_qual60dDebounceTimer);
+  const st = window._qual60dState;
+  if(st.active && st.mode === 'all' && !forceRefresh){
+    qualSairModo60d(false, true);
+    return;
+  }
+
+  window._qualFilterChamado = false;
+  window._qualFilterConcluidos = false;
+  window._qualFilterPendentes = false;
+
+  const q = (document.getElementById('qual-60d-search')?.value || '').trim();
+  const token = ++st.token;
+  st.open = true;
+  st.active = true;
+  st.mode = 'all';
+  st.query = q;
+  st.hint = '';
+  st.error = null;
+  st.loading = true;
+  st.loadedCount = 0;
+  st.results = [];
+  window._qualPageLimit = 25;
+  _qual60dUpdateUI();
+  renderQualRegistros();
+
+  try {
+    const allArr = await _qual60dFetchAllFromDb(!!forceRefresh, token);
+    if(allArr === null || token !== st.token) return;
+    st.loading = false;
+    st.results = (q ? allArr.filter(r => _qual60dMatchLocal(r, q)) : allArr)
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    _qual60dUpdateUI();
+    renderQualRegistros();
+  } catch(err){
+    if(token !== st.token) return;
+    console.error('[Qualidade 90d] Erro ao carregar todos os 90 dias:', err);
+    st.loading = false;
+    st.error = `Não foi possível carregar os registros dos últimos ${_QUAL_60D_DIAS} dias. Tente novamente.`;
+    _qual60dUpdateUI();
+    renderQualRegistros();
+  }
+};
+
+window.qualSairModo60d = function(silent, keepOpen){
+  clearTimeout(_qual60dDebounceTimer);
+  const st = window._qual60dState;
+  st.token++;
+  st.open = !!keepOpen;
+  st.active = false;
+  st.mode = 'idle';
+  st.query = '';
+  st.hint = '';
+  st.loading = false;
+  st.loadedCount = 0;
+  st.error = null;
+  st.results = [];
+  if(!keepOpen){
+    const inp = document.getElementById('qual-60d-search');
+    if(inp) inp.value = '';
+  }
+  window._qualPageLimit = 10;
+  _qual60dUpdateUI();
+  if(!silent && typeof renderQualRegistros === 'function') renderQualRegistros();
+};
+
+window.qualAtualizarRegistros = function(){
+  const st = window._qual60dState;
+  if(st && st.active){
+    if(st.mode === 'all') return qualToggleExibirTodos60d(true);
+    if(st.mode === 'search' && st.query) return _qualExecutarBusca60d(st.query, true);
+  }
+  if(typeof renderQualRegistros === 'function') renderQualRegistros();
+};
 
 async function _qualFetchDia(yyyymmdd, silent){
   const [y,m,d] = yyyymmdd.split('-').map(Number);
   const ini = new Date(y, m-1, d, 0, 0, 0, 0).getTime();
   const fim = new Date(y, m-1, d+1, 0, 0, 0, 0).getTime();
   const { data, error } = await _supaAuthed().from('qualidade_registros')
-    .select('id, ts, raw, selb, equipamento, serie, sku, contador_pb, contador_color, obs, responsavel, uid, date_key').gte('ts', ini).lt('ts', fim).order('ts', { ascending:false }).limit(2000);
+    .select(_QUAL_REG_COLS).gte('ts', ini).lt('ts', fim).order('ts', { ascending:false }).limit(2000);
   if(error){ console.warn('[Qualidade] Erro ao carregar dia', yyyymmdd, error); return false; }
   (data||[]).forEach(_qualIngestRow);
   window._qualDiasExtras.add(yyyymmdd);
@@ -22202,6 +22782,7 @@ async function _qualFetchDia(yyyymmdd, silent){
 }
 
 async function qualOnDateFilterChange(){
+  if(window._qual60dState && window._qual60dState.active) qualSairModo60d(true);
   window._qualPageLimit = 10;
   const v = document.getElementById('qual-reg-date-filter')?.value;
   renderQualRegistros();               // mostra já o que existe em cache
@@ -22343,24 +22924,38 @@ async function _initQualListener(){
     try {
       if (payload.eventType === 'DELETE') {
         const id = payload.old && payload.old.id;
-        if (id) delete _qualRegistros[id];
+        if (id) _qualDeleteRegLocal(id);
       } else {
         const r = payload.new || {};
         if (!r.id) return _throttledReloadQualReg();
-        let rec = r.raw;
-        if (typeof rec === 'string') { try { rec = JSON.parse(rec); } catch(e) { rec = null; } }
-        if (!rec || typeof rec !== 'object') rec = { ...r };
-        rec.id = r.id;
-        if (!rec.data) {
-          const d = rec.ts ? new Date(rec.ts) : (r.created_at ? new Date(r.created_at) : new Date());
-          rec.data = d.toLocaleDateString('pt-BR');
-          if (!rec.hora) rec.hora = d.toLocaleTimeString('pt-BR');
+        const rec = _qualParseRow(r);
+        const alreadyInMain = !!(_qualRegistros && _qualRegistros[r.id]);
+        if (payload.eventType === 'INSERT' || alreadyInMain) {
+          _qualRegistros[r.id] = rec;
         }
-        if (r.etiqueta_impressa !== undefined) rec.etiqueta_impressa = r.etiqueta_impressa;
-        if (r.chamado_aberto !== undefined) rec.chamado_aberto = r.chamado_aberto;
-        if (r.contador_pb != null && rec.contador_pb == null) rec.contador_pb = r.contador_pb;
-        if (r.contador_color !== undefined && rec.contador_color === undefined) rec.contador_color = r.contador_color;
-        _qualRegistros[r.id] = rec;
+        // Mantém também a consulta de 60 dias sincronizada em tempo real
+        const st60 = window._qual60dState;
+        if (window._qual60dStore && window._qual60dStore[r.id]) {
+          window._qual60dStore[r.id] = rec;
+        }
+        if (st60) {
+          const cutoffTs = _qual60dCutoffInfo().ts;
+          const within60d = !rec.ts || Number(rec.ts) >= cutoffTs;
+          if (st60.allCache && st60.allCache.map && within60d) {
+            st60.allCache.map[r.id] = rec;
+            window._qual60dStore[r.id] = rec;
+          }
+          if (st60.active && !st60.loading && Array.isArray(st60.results)) {
+            const idx = st60.results.findIndex(x => x && (x._id === r.id || x.id === r.id));
+            if (idx >= 0) {
+              st60.results[idx] = { ...rec, _id: r.id };
+            } else if (within60d && (!st60.query || _qual60dMatchLocal(rec, st60.query))) {
+              window._qual60dStore[r.id] = rec;
+              st60.results.unshift({ ...rec, _id: r.id });
+              st60.results.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+            }
+          }
+        }
       }
     } catch (e) { return _throttledReloadQualReg(); }
     _fluxolabScheduleSyncLiberados();
@@ -23025,7 +23620,10 @@ async function _qualMesclarFotosNoRegistroImpl(regId, fotosNovas, pastaUrl, aind
     }
   }
   if (!linhaExiste) { const e = new Error('Registro não existe mais'); e.registroInexistente = true; throw e; }
-  if (!regAtual) regAtual = (_qCache && _qCache[regId]) ? Object.assign({}, _qCache[regId]) : null;
+  if (!regAtual) {
+    const localRef = (typeof _qualGetReg === 'function') ? _qualGetReg(regId) : (_qCache && _qCache[regId]);
+    regAtual = localRef ? Object.assign({}, localRef) : null;
+  }
   if (!regAtual) throw new Error('Registro ' + regId + ' não encontrado para gravar as fotos');
 
   let base = regAtual.fotos;
@@ -23066,8 +23664,11 @@ async function _qualMesclarFotosNoRegistroImpl(regId, fotosNovas, pastaUrl, aind
     if (ultimoErro) throw ultimoErro;
   }
 
-  if (_qCache) {
-    regAtual.id = regId;
+  regAtual.id = regId;
+  if (typeof _qualSyncRegLocal === 'function') {
+    _qualSyncRegLocal(regId, regAtual);
+  }
+  if (_qCache && (_qCache[regId] || !(window._qual60dStore && window._qual60dStore[regId]))) {
     _qCache[regId] = regAtual;
   }
   return fotosFinais.length;
@@ -23672,24 +24273,25 @@ async function _qualBuscarRegistroPorIdOuSelb(regIdOrSelb) {
   const qCache = (typeof _qualRegistros !== 'undefined' && _qualRegistros) ? _qualRegistros : (window._qualRegistros || null);
 
   let reg = null;
-  if (qCache) {
-    if (qCache[clean]) {
-      reg = { ...qCache[clean], id: qCache[clean].id || clean, _id: qCache[clean]._id || clean };
-    } else {
-      const entries = Object.entries(qCache);
-      const byId = entries.find(([k, r]) => r && (r._id === clean || r.id === clean || k === clean));
-      if (byId) {
-        reg = { ...byId[1], id: byId[1].id || byId[0], _id: byId[1]._id || byId[0] };
-      } else {
-        const matches = entries
-          .filter(([, r]) => r && r.selb && String(r.selb).toUpperCase().trim() === upper)
-          .sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0));
-        if (matches.length) {
-          reg = { ...matches[0][1], id: matches[0][1].id || matches[0][0], _id: matches[0][1]._id || matches[0][0] };
-        }
-      }
+  const _searchCacheObj = (cacheObj) => {
+    if (!cacheObj) return null;
+    if (cacheObj[clean]) {
+      return { ...cacheObj[clean], id: cacheObj[clean].id || clean, _id: cacheObj[clean]._id || clean };
     }
-  }
+    const entries = Object.entries(cacheObj);
+    const byId = entries.find(([k, r]) => r && (r._id === clean || r.id === clean || k === clean));
+    if (byId) {
+      return { ...byId[1], id: byId[1].id || byId[0], _id: byId[1]._id || byId[0] };
+    }
+    const matches = entries
+      .filter(([, r]) => r && r.selb && String(r.selb).toUpperCase().trim() === upper)
+      .sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0));
+    if (matches.length) {
+      return { ...matches[0][1], id: matches[0][1].id || matches[0][0], _id: matches[0][1]._id || matches[0][0] };
+    }
+    return null;
+  };
+  reg = _searchCacheObj(qCache) || _searchCacheObj(window._qual60dStore);
 
   if (!reg && typeof _supaAuthed === 'function') {
     try {
@@ -24488,6 +25090,20 @@ async function salvarQualRegistro(){
     if(typeof _qualRegistros !== 'undefined'){
       _qualRegistros[_qrObj.id] = registro;
     }
+    if(window._qual60dState){
+      const st60 = window._qual60dState;
+      const recComId = { ...registro, id: _qrObj.id };
+      if(st60.allCache && st60.allCache.map){
+        st60.allCache.map[_qrObj.id] = recComId;
+        window._qual60dStore[_qrObj.id] = recComId;
+      }
+      if(st60.active && !st60.loading && (!st60.query || _qual60dMatchLocal(recComId, st60.query))){
+        window._qual60dStore[_qrObj.id] = recComId;
+        if(!st60.results.some(x => x && (x._id === _qrObj.id || x.id === _qrObj.id))){
+          st60.results.unshift({ ...recComId, _id: _qrObj.id });
+        }
+      }
+    }
     if (fotosParaEnviar.length > 0 && typeof window._qualIniciarUploadEmSegundoPlano === 'function') {
       // Não usa await: envia fotos em segundo plano e libera o formulário imediatamente!
       window._qualIniciarUploadEmSegundoPlano(_qrObj.id, selb, registro.data, fotosParaEnviar, []);
@@ -24542,7 +25158,10 @@ async function excluirQualRegistro(id){
   if(!currentUser || !currentUser.isAdmin){ alert('Apenas administradores podem remover registros.'); return; }
   if(!confirm('Excluir este registro de qualidade?')) return;
   try {
-    await _supaAuthed().from('qualidade_registros').delete().eq('id', id);
+    const { error: delErr } = await _supaAuthed().from('qualidade_registros').delete().eq('id', id);
+    if(delErr) throw delErr;
+    if(typeof _qualDeleteRegLocal === 'function') _qualDeleteRegLocal(id);
+    if(typeof renderQualRegistros === 'function') renderQualRegistros();
   } catch(e){ alert('Erro ao excluir: ' + e.message); }
 }
 
@@ -24559,24 +25178,31 @@ async function toggleChamadoAberto(id, novoValor){
       : 'Deseja realmente FECHAR o chamado deste registro?';
     if(!confirm(msg)) return;
     const _patch = { chamado_aberto: abrir, chamado_aberto_ts: novoValor ? Date.now() : null, chamado_aberto_by: novoValor && currentUser ? currentUser.name : null };
-    const _rawTCA = { ...(_qualRegistros[id]||{}), ..._patch };
-    await _supaAuthed().from('qualidade_registros').update({ raw: _rawTCA }).eq('id', id);
+    const _baseTCA = (typeof _qualGetReg === 'function' ? _qualGetReg(id) : _qualRegistros[id]) || {};
+    const _rawTCA = { ..._baseTCA, ..._patch };
+    const { error: _tcaErr } = await _supaAuthed().from('qualidade_registros').update({ raw: _rawTCA }).eq('id', id);
+    if(_tcaErr) throw _tcaErr;
+    if(typeof _qualSyncRegLocal === 'function') _qualSyncRegLocal(id, _rawTCA);
+    if(typeof renderQualRegistros === 'function') renderQualRegistros();
   } catch(e){ alert('Erro ao atualizar chamado: ' + e.message); }
 }
 
 // ── Alterna o filtro "Aberto Chamado" (ignora data, mostra todos com chamado aberto) ──
 window.toggleFilterChamado = function(){
+  if(window._qual60dState && window._qual60dState.active) qualSairModo60d(true);
   window._qualPageLimit = 10;
   window._qualFilterChamado = !window._qualFilterChamado;
   renderQualRegistros();
 };
 window.toggleFilterConcluidos = function(){
+  if(window._qual60dState && window._qual60dState.active) qualSairModo60d(true);
   window._qualPageLimit = 10;
   window._qualFilterConcluidos = !window._qualFilterConcluidos;
   if(window._qualFilterConcluidos){ window._qualFilterPendentes=false; window._qualFilterChamado=false; }
   renderQualRegistros();
 };
 window.toggleFilterPendentes = function(){
+  if(window._qual60dState && window._qual60dState.active) qualSairModo60d(true);
   window._qualPageLimit = 10;
   window._qualFilterPendentes = !window._qualFilterPendentes;
   if(window._qualFilterPendentes){ window._qualFilterConcluidos=false; window._qualFilterChamado=false; }
@@ -24602,15 +25228,17 @@ window.toggleEtiquetaImpressaManual = async function(regId, checked, el){
     const _etPatch = checked
       ? { etiqueta_impressa: true, etiqueta_impressa_ts: Date.now(), etiqueta_impressa_by: currentUser.name || null }
       : { etiqueta_impressa: false, etiqueta_impressa_ts: null, etiqueta_revertida_ts: Date.now(), etiqueta_revertida_by: currentUser.name || null };
-    const _etRaw = { ...(_qualRegistros[regId]||{}), ..._etPatch };
+    const _etBase = (typeof _qualGetReg === 'function' ? _qualGetReg(regId) : _qualRegistros[regId]) || {};
+    const _etRaw = { ..._etBase, ..._etPatch };
     const { error: _etErr } = await _supaAuthed().from('qualidade_registros').update({ raw: _etRaw }).eq('id', regId);
     if(_etErr) throw _etErr;
-    _qualRegistros[regId] = _etRaw; // sincroniza cache local pra refletir na tela sem precisar atualizar a página
+    if(typeof _qualSyncRegLocal === 'function') _qualSyncRegLocal(regId, _etRaw);
+    else _qualRegistros[regId] = _etRaw; // sincroniza cache local pra refletir na tela sem precisar atualizar a página
     if(typeof renderQualRegistros === 'function') renderQualRegistros();
 
     // ── FluxoLAB: SELB sai de todos os bolsões apenas quando etiqueta é marcada como concluída ──
     if(checked){
-      const reg = _qualRegistros[regId] || null;
+      const reg = (typeof _qualGetReg === 'function' ? _qualGetReg(regId) : _qualRegistros[regId]) || null;
       const selbToRelease = reg ? (reg.selb || '') : '';
       if(selbToRelease){
         const bolsaoAnterior = (typeof _fmovGetBolsaoAtual === 'function') ? _fmovGetBolsaoAtual(selbToRelease) : 'LIBERADAS';
@@ -24641,11 +25269,15 @@ async function reverterEtiquetaImpressa(id){
     }
     if(!confirm('Reverter o status de etiqueta IMPRESSA deste registro?\n\nEle voltará a aparecer como pendente de impressão.')) return;
     const _revPatch = { etiqueta_impressa: false, etiqueta_impressa_ts: null, etiqueta_revertida_ts: Date.now(), etiqueta_revertida_by: currentUser ? currentUser.name : null };
-    const _revRaw = { ...(_qualRegistros[id]||{}), ..._revPatch };
-    await _supaAuthed().from('qualidade_registros').update({ raw: _revRaw }).eq('id', id);
+    const _revBase = (typeof _qualGetReg === 'function' ? _qualGetReg(id) : _qualRegistros[id]) || {};
+    const _revRaw = { ..._revBase, ..._revPatch };
+    const { error: _revErr } = await _supaAuthed().from('qualidade_registros').update({ raw: _revRaw }).eq('id', id);
+    if(_revErr) throw _revErr;
+    if(typeof _qualSyncRegLocal === 'function') _qualSyncRegLocal(id, _revRaw);
+    if(typeof renderQualRegistros === 'function') renderQualRegistros();
 
     // ── FluxoLAB: ao reverter, devolve SELB para bolsão LIBERADAS ──
-    const reg = _qualRegistros[id] || null;
+    const reg = (typeof _qualGetReg === 'function' ? _qualGetReg(id) : _qualRegistros[id]) || null;
     const selbToReturn = reg ? (reg.selb || '') : '';
     if(selbToReturn){
       const equipNome = reg.equipamento || (typeof getEquipName === 'function' ? getEquipName(selbToReturn) : '') || '';
@@ -24679,7 +25311,7 @@ window.qualToggleLiberarContador = async function(regId, liberar) {
       alert('Apenas administradores podem liberar ou travar a edição de contador.');
       return;
     }
-    const localRec = (_qualRegistros && _qualRegistros[regId]) || {};
+    const localRec = (typeof _qualGetReg === 'function' ? _qualGetReg(regId) : (_qualRegistros && _qualRegistros[regId])) || {};
     const selb = localRec.selb || 'este registro';
     const msg = liberar
       ? `Liberar a edição de contador do SELB ${selb} para o setor Qualidade?\n\nApós o contador ser alterado e salvo, ele será travado novamente automaticamente.`
@@ -24712,7 +25344,8 @@ window.qualToggleLiberarContador = async function(regId, liberar) {
       .eq('id', regId);
     if (upErr) throw upErr;
 
-    _qualRegistros[regId] = { ...nextRaw, id: regId };
+    if (typeof _qualSyncRegLocal === 'function') _qualSyncRegLocal(regId, { ...nextRaw, id: regId });
+    else _qualRegistros[regId] = { ...nextRaw, id: regId };
     if (typeof renderQualRegistros === 'function') renderQualRegistros();
     if (typeof _qualNotificar === 'function') {
       _qualNotificar(
@@ -24728,7 +25361,7 @@ window.qualToggleLiberarContador = async function(regId, liberar) {
 };
 
 window.qualAbrirModalEditarContador = function(regId) {
-  const rec = _qualRegistros && _qualRegistros[regId];
+  const rec = (typeof _qualGetReg === 'function' ? _qualGetReg(regId) : (_qualRegistros && _qualRegistros[regId]));
   if (!rec) {
     alert('Registro não encontrado.');
     return;
@@ -24857,10 +25490,11 @@ window.qualSalvarEdicaoContador = async function() {
 
     let freshRaw = freshRow.raw;
     if (typeof freshRaw === 'string') { try { freshRaw = JSON.parse(freshRaw); } catch (e) { freshRaw = null; } }
-    if (!freshRaw || typeof freshRaw !== 'object') freshRaw = { ...(_qualRegistros[regId] || {}) };
+    if (!freshRaw || typeof freshRaw !== 'object') freshRaw = { ...((typeof _qualGetReg === 'function' ? _qualGetReg(regId) : _qualRegistros[regId]) || {}) };
 
     if (!isAdmin && !freshRaw.contador_edicao_liberada) {
-      _qualRegistros[regId] = { ...freshRaw, id: regId };
+      if (typeof _qualSyncRegLocal === 'function') _qualSyncRegLocal(regId, { ...freshRaw, id: regId });
+      else _qualRegistros[regId] = { ...freshRaw, id: regId };
       if (typeof renderQualRegistros === 'function') renderQualRegistros();
       showErr('A edição de contador deste registro já está travada. Solicite nova liberação ao administrador.');
       return;
@@ -24901,7 +25535,8 @@ window.qualSalvarEdicaoContador = async function() {
       .eq('id', regId);
     if (upErr) throw upErr;
 
-    _qualRegistros[regId] = { ...nextRaw, id: regId };
+    if (typeof _qualSyncRegLocal === 'function') _qualSyncRegLocal(regId, { ...nextRaw, id: regId });
+    else _qualRegistros[regId] = { ...nextRaw, id: regId };
     qualFecharModalEditarContador();
     if (typeof renderQualRegistros === 'function') renderQualRegistros();
     if (typeof _qualNotificar === 'function') {
@@ -24955,6 +25590,7 @@ let _qualHistSelbUltimaBusca = '';
 // Mantém o comportamento original (filtra a tabela de registros de qualidade)
 // e, em paralelo, dispara (com debounce) a busca global de histórico do SELB.
 function qualOnBuscaInput(){
+  if(window._qual60dState && window._qual60dState.active) qualSairModo60d(true);
   window._qualPageLimit = 10;
   renderQualRegistros();
   clearTimeout(_qualHistSelbTimer);
@@ -25361,38 +25997,74 @@ function renderQualRegistros(){
   if(statsConcl)     statsConcl.textContent     = totalConcluidas;
   if(statsPend)      statsPend.textContent      = totalPendentesCalc;
 
-  const entries = Object.entries(_qualRegistros)
-    .map(([id, r]) => ({...r, _id: id}))
-    .filter(r => {
-      if(window._qualFilterChamado){
-        if(!r.chamado_aberto) return false;
-      } else if(window._qualFilterPendentes) {
-        if(r.etiqueta_impressa) return false;
-        // Não filtra por data para visualizar os pendentes antigos
-      } else {
-        if(window._qualFilterConcluidos && !r.etiqueta_impressa) return false;
-        if(!q && targetDateStr && r.data !== targetDateStr) return false;
-      }
-      if(q && !(r.selb||'').toUpperCase().includes(q) && !(r.equipamento||'').toUpperCase().includes(q)) return false;
-      return true;
-    })
-    .sort((a, b) => (b.ts || 0) - (a.ts || 0));  // mais recentes primeiro
+  if(typeof _qual60dUpdateUI === 'function') _qual60dUpdateUI();
 
+  const st60 = window._qual60dState;
+  const is60d = !!(st60 && st60.active);
+  const pagBar = document.getElementById('qual-pagination-bar');
+
+  if(is60d && st60.loading){
+    const prog = st60.loadedCount > 0 ? ` (${st60.loadedCount.toLocaleString('pt-BR')} carregados...)` : '';
+    const msgLoad = st60.mode === 'all'
+      ? `⏳ Carregando todos os registros dos últimos ${_QUAL_60D_DIAS} dias${prog}`
+      : `⏳ Buscando "${_qualEscHtml(st60.query)}" nos últimos ${_QUAL_60D_DIAS} dias${prog}`;
+    tbody.innerHTML = `<tr><td colspan="10" class="empty" style="color:#38bdf8">${msgLoad}</td></tr>`;
+    window._qualVisibleIds = [];
+    if(pagBar) pagBar.style.display = 'none';
+    if(typeof _qualSyncFolhaLoteUI === 'function') _qualSyncFolhaLoteUI();
+    return;
+  }
+
+  if(is60d && st60.error){
+    tbody.innerHTML = `<tr><td colspan="10" class="empty" style="color:var(--danger)">⚠️ ${_qualEscHtml(st60.error)}</td></tr>`;
+    window._qualVisibleIds = [];
+    if(pagBar) pagBar.style.display = 'none';
+    if(typeof _qualSyncFolhaLoteUI === 'function') _qualSyncFolhaLoteUI();
+    return;
+  }
+
+  const entries = is60d
+    ? (st60.results || []).map(r => ({ ...r, _id: r._id || r.id })).sort((a, b) => (b.ts || 0) - (a.ts || 0))
+    : Object.entries(_qualRegistros)
+        .map(([id, r]) => ({...r, _id: id}))
+        .filter(r => {
+          if(window._qualFilterChamado){
+            if(!r.chamado_aberto) return false;
+          } else if(window._qualFilterPendentes) {
+            if(r.etiqueta_impressa) return false;
+            // Não filtra por data para visualizar os pendentes antigos
+          } else {
+            if(window._qualFilterConcluidos && !r.etiqueta_impressa) return false;
+            if(!q && targetDateStr && r.data !== targetDateStr) return false;
+          }
+          if(q && !(r.selb||'').toUpperCase().includes(q) && !(r.equipamento||'').toUpperCase().includes(q)) return false;
+          return true;
+        })
+        .sort((a, b) => (b.ts || 0) - (a.ts || 0));  // mais recentes primeiro
+
+  const defaultLimit = is60d ? 25 : 10;
+  const stepIncrement = is60d ? 50 : 10;
   const totalFiltered = entries.length;
-  const pageLimit = window._qualPageLimit || 10;
+  window._qualLastTotalFiltered = totalFiltered;
+  const pageLimit = window._qualPageLimit || defaultLimit;
   const visibleEntries = entries.slice(0, pageLimit);
 
   if(!window._qualFolhaSelIds) window._qualFolhaSelIds = new Set();
   // Remove da seleção IDs que não existem mais
   Array.from(window._qualFolhaSelIds).forEach(id => {
-    if(!_qualRegistros || !_qualRegistros[id]) window._qualFolhaSelIds.delete(id);
+    if(!(typeof _qualGetReg === 'function' ? _qualGetReg(id) : (_qualRegistros && _qualRegistros[id]))) {
+      window._qualFolhaSelIds.delete(id);
+    }
   });
   window._qualVisibleIds = visibleEntries.map(r => r._id);
 
-  const pagBar = document.getElementById('qual-pagination-bar');
-
   if(!entries.length){
-    tbody.innerHTML = `<tr><td colspan="10" class="empty">Nenhum registro de qualidade encontrado para os filtros selecionados.</td></tr>`;
+    const emptyMsg = is60d
+      ? (st60.query
+          ? `Nenhum registro encontrado nos últimos ${_QUAL_60D_DIAS} dias para "${_qualEscHtml(st60.query)}".`
+          : `Nenhum registro encontrado nos últimos ${_QUAL_60D_DIAS} dias.`)
+      : 'Nenhum registro de qualidade encontrado para os filtros selecionados.';
+    tbody.innerHTML = `<tr><td colspan="10" class="empty">${emptyMsg}</td></tr>`;
     if(pagBar) pagBar.style.display = 'none';
     if(typeof _qualSyncFolhaLoteUI === 'function') _qualSyncFolhaLoteUI();
     return;
@@ -25400,7 +26072,7 @@ function renderQualRegistros(){
 
   // Badge 📋 Checklist: só na quantidade real de checklists do modelo,
   // priorizando os registros MAIS ANTIGOS do dia (universo = dia, não só o filtro da tabela).
-  const dayKeysForBadge = new Set(entries.map(r => r.data).filter(Boolean));
+  const dayKeysForBadge = new Set(visibleEntries.map(r => r.data).filter(Boolean));
   const poolBadge = Object.entries(_qualRegistros || {})
     .map(([id, r]) => ({ ...r, _id: id }))
     .filter(r => !dayKeysForBadge.size || dayKeysForBadge.has(r.data));
@@ -25408,7 +26080,7 @@ function renderQualRegistros(){
 
   let lastFolhaId = null, lastFolhaTs = 0;
   let lastSelbId = null, lastSelbTs = 0;
-  Object.entries(_qualRegistros || {}).forEach(([id, rec]) => {
+  const _checkLastImpresso = (id, rec) => {
     if (!rec) return;
     const fTs = Number(rec.folha_impressa_ts) || 0;
     if (rec.folha_impressa && fTs >= lastFolhaTs && fTs > 0) {
@@ -25420,7 +26092,9 @@ function renderQualRegistros(){
       lastSelbTs = sTs;
       lastSelbId = id;
     }
-  });
+  };
+  Object.entries(_qualRegistros || {}).forEach(([id, rec]) => _checkLastImpresso(id, rec));
+  if (is60d) visibleEntries.forEach(rec => _checkLastImpresso(rec._id, rec));
 
   tbody.innerHTML = visibleEntries.map(r => {
     const isAdmin = !!(currentUser && currentUser.isAdmin);
@@ -25509,10 +26183,10 @@ function renderQualRegistros(){
             var v=(inp.value||'').trim();
             if(!v)return;
             if(!confirm('Salvar pedido '+v+' para SELB '+selb+'?')){inp.value='';return;}
-            var reg=(_qualRegistros&&_qualRegistros[id]);
+            var reg=(typeof _qualGetReg==='function'?_qualGetReg(id):(_qualRegistros&&_qualRegistros[id]));
             if(!reg){alert('Registro não encontrado');return;}
             var nRaw={...reg,pedido:v};
-            _supaAuthed().from('qualidade_registros').update({raw:nRaw}).eq('id',id).then(function(r){if(r.error){alert('Erro: '+r.error.message);}else{_qualRegistros[id]=nRaw;renderQualRegistros();try{if(typeof fluxolabRemoverPedidoDaLista==='function'){fluxolabRemoverPedidoDaLista(v);}else if(typeof fluxolabRenderChecklistsImported==='function'){fluxolabRenderChecklistsImported();
+            _supaAuthed().from('qualidade_registros').update({raw:nRaw}).eq('id',id).then(function(r){if(r.error){alert('Erro: '+r.error.message);}else{if(typeof _qualSyncRegLocal==='function'){_qualSyncRegLocal(id,nRaw);}else{_qualRegistros[id]=nRaw;}renderQualRegistros();try{if(typeof fluxolabRemoverPedidoDaLista==='function'){fluxolabRemoverPedidoDaLista(v);}else if(typeof fluxolabRenderChecklistsImported==='function'){fluxolabRenderChecklistsImported();
     if (typeof window._pvRenderModalTable === 'function' && document.getElementById('pv-modal') && document.getElementById('pv-modal').style.display === 'flex') { window._pvRenderModalTable(); }
     if (typeof window._pvcRenderModalTable === 'function' && document.getElementById('pvc-modal') && document.getElementById('pvc-modal').style.display === 'flex') { window._pvcRenderModalTable(); }}}catch(e){}}});
           })(this,'${rid}','${selbVal}')" style="width:36px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:2px 3px;font-size:11px;font-family:var(--mono);text-align:center;outline:none;transition:width .15s" title="Clique para inserir nº do pedido" />`;
@@ -25542,7 +26216,7 @@ function renderQualRegistros(){
   }).join('');
 
   if(pagBar){
-    if(totalFiltered > 10){
+    if(totalFiltered > defaultLimit){
       pagBar.style.display = 'flex';
       const showingCnt = document.getElementById('qual-page-showing-cnt');
       const totalCnt = document.getElementById('qual-page-total-cnt');
@@ -25550,20 +26224,22 @@ function renderQualRegistros(){
       const btnTodos = document.getElementById('qual-btn-ver-todos');
       const btnMenos = document.getElementById('qual-btn-ver-menos');
 
-      if(showingCnt) showingCnt.textContent = visibleEntries.length;
-      if(totalCnt) totalCnt.textContent = totalFiltered;
+      if(showingCnt) showingCnt.textContent = visibleEntries.length.toLocaleString('pt-BR');
+      if(totalCnt) totalCnt.textContent = totalFiltered.toLocaleString('pt-BR');
 
       const hasMore = visibleEntries.length < totalFiltered;
       if(btnMais) {
         btnMais.style.display = hasMore ? 'inline-flex' : 'none';
-        btnMais.innerHTML = `⬇️ Ver mais (+${Math.min(10, totalFiltered - visibleEntries.length)})`;
+        btnMais.onclick = () => qualVerMaisRegistros(stepIncrement);
+        btnMais.innerHTML = `⬇️ Ver mais (+${Math.min(stepIncrement, totalFiltered - visibleEntries.length)})`;
       }
       if(btnTodos) {
         btnTodos.style.display = hasMore ? 'inline-flex' : 'none';
-        btnTodos.textContent = `👁️ Mostrar todos (${totalFiltered})`;
+        btnTodos.textContent = `👁️ Mostrar todos (${totalFiltered.toLocaleString('pt-BR')})`;
       }
       if(btnMenos) {
-        btnMenos.style.display = (visibleEntries.length > 10) ? 'inline-flex' : 'none';
+        btnMenos.style.display = (visibleEntries.length > defaultLimit) ? 'inline-flex' : 'none';
+        btnMenos.textContent = `⬆️ Mostrar menos (${defaultLimit})`;
       }
     } else {
       pagBar.style.display = 'none';
@@ -25575,12 +26251,18 @@ function renderQualRegistros(){
 
 window._qualPageLimit = 10;
 window.qualVerMaisRegistros = function(increment){
+  const is60d = !!(window._qual60dState && window._qual60dState.active);
+  const defaultLimit = is60d ? 25 : 10;
   if(increment === 'all'){
+    const total = Number(window._qualLastTotalFiltered) || 0;
+    if(total > 500 && !confirm(`Exibir todos os ${total.toLocaleString('pt-BR')} registros de uma vez pode deixar a tela mais lenta.\n\nDeseja continuar?`)){
+      return;
+    }
     window._qualPageLimit = 999999;
   } else if(increment === 'reset'){
-    window._qualPageLimit = 10;
+    window._qualPageLimit = defaultLimit;
   } else {
-    window._qualPageLimit = (window._qualPageLimit || 10) + (Number(increment) || 10);
+    window._qualPageLimit = (window._qualPageLimit || defaultLimit) + (Number(increment) || (is60d ? 50 : 10));
   }
   renderQualRegistros();
 };
@@ -25626,7 +26308,10 @@ window.qualExcluirRegistro = function(id, selb, equipamento){
     btn.disabled = true;
     btn.textContent = 'Excluindo...';
     try {
-      await _supaAuthed().from('qualidade_registros').delete().eq('id', id);
+      const { error: delErr } = await _supaAuthed().from('qualidade_registros').delete().eq('id', id);
+      if(delErr) throw delErr;
+      if(typeof _qualDeleteRegLocal === 'function') _qualDeleteRegLocal(id);
+      if(typeof renderQualRegistros === 'function') renderQualRegistros();
       ov.remove();
     } catch(e) {
       btn.disabled = false;
@@ -26729,7 +27414,8 @@ function qualGerarEtiquetaUnica(selb, regId){
   try{
     let reg = null;
     let regIdLocal = regId || null;
-    if(regIdLocal && typeof _qualRegistros === 'object' && _qualRegistros) reg = _qualRegistros[regIdLocal] || null;
+    if(regIdLocal && typeof _qualGetReg === 'function') reg = _qualGetReg(regIdLocal);
+    if(!reg && regIdLocal && typeof _qualRegistros === 'object' && _qualRegistros) reg = _qualRegistros[regIdLocal] || null;
     if(!reg && typeof _qualRegistros === 'object' && _qualRegistros){
       const hit = Object.entries(_qualRegistros).find(([, r]) => (r.selb||'').toUpperCase().trim() === selb);
       if (hit) { regIdLocal = hit[0]; reg = hit[1]; }
@@ -26750,7 +27436,14 @@ function qualGerarEtiquetaUnica(selb, regId){
 
   let pedCadastrado = null;
   let regIdFound = null;
-  if (typeof _qualRegistros !== 'undefined') {
+  if (regId && typeof _qualGetReg === 'function') {
+    const rDirect = _qualGetReg(regId);
+    if (rDirect) {
+      regIdFound = regId;
+      if (rDirect.pedido) pedCadastrado = rDirect.pedido;
+    }
+  }
+  if (!regIdFound && typeof _qualRegistros !== 'undefined') {
     const qRegEntry = Object.entries(_qualRegistros).find(([k,r]) => r && r.selb === selb);
     if (qRegEntry) {
       regIdFound = qRegEntry[0];
@@ -26819,12 +27512,13 @@ function qualGerarEtiquetaUnica(selb, regId){
         
         if (select.value) {
           try {
-            if (regIdFound && typeof _qualRegistros !== 'undefined' && typeof _supaAuthed !== 'undefined') {
-              const reg = _qualRegistros[regIdFound];
+            if (regIdFound && typeof _supaAuthed !== 'undefined') {
+              const reg = (typeof _qualGetReg === 'function' ? _qualGetReg(regIdFound) : (_qualRegistros && _qualRegistros[regIdFound]));
               if (reg) {
                 const newRaw = { ...reg, pedido: select.value };
                 await _supaAuthed().from('qualidade_registros').update({ raw: newRaw }).eq('id', regIdFound);
-                _qualRegistros[regIdFound] = newRaw;
+                if (typeof _qualSyncRegLocal === 'function') _qualSyncRegLocal(regIdFound, newRaw);
+                else if (typeof _qualRegistros !== 'undefined') _qualRegistros[regIdFound] = newRaw;
                 // Remove do Firebase o pedido confirmado (definitivo)
                 try { if (typeof fluxolabRemoverPedidoDaLista === 'function') await fluxolabRemoverPedidoDaLista(select.value); } catch(e){}
                 // Re-renderiza o FluxoLAB para remover o pedido da lista de checklists
@@ -27079,12 +27773,14 @@ async function _qualMarcarImpresso(regId, tipo, selb){
     }
   }
 
-  if(regId && typeof _qualRegistros !== 'undefined' && _qualRegistros[regId]){
+  const _targetRecImp = regId ? (typeof _qualGetReg === 'function' ? _qualGetReg(regId) : (typeof _qualRegistros !== 'undefined' && _qualRegistros[regId])) : null;
+  if(regId && _targetRecImp){
     const patch = (tipo === 'folha')
       ? { folha_impressa: true, folha_impressa_ts: now, folha_impressa_by: by }
       : { selb_impresso: true, selb_impresso_ts: now, selb_impresso_by: by };
-    const newRaw = { ..._qualRegistros[regId], ...patch };
-    _qualRegistros[regId] = newRaw;
+    const newRaw = { ..._targetRecImp, ...patch };
+    if(typeof _qualSyncRegLocal === 'function') _qualSyncRegLocal(regId, newRaw);
+    else _qualRegistros[regId] = newRaw;
     if(typeof renderQualRegistros === 'function') renderQualRegistros();
     try {
       if(typeof _supaAuthed === 'function'){
@@ -27217,7 +27913,7 @@ window.abrirFolhaLiberacao = function(regId){
     alert('Você não tem permissão para imprimir a folha de liberação.');
     return;
   }
-  const rec = (typeof _qualRegistros !== 'undefined' && _qualRegistros[regId]) || {};
+  const rec = (typeof _qualGetReg === 'function' ? _qualGetReg(regId) : (typeof _qualRegistros !== 'undefined' && _qualRegistros[regId])) || {};
   const selb = (rec.selb || '').toUpperCase().trim();
   const equipamento = rec.equipamento || '';
   const contadorPB = rec.contador_pb ?? rec.contador ?? null;
@@ -27463,7 +28159,7 @@ window.qualSelecionarFolhasNaoImpressas = function(){
   const vis = window._qualVisibleIds || [];
   let added = 0;
   vis.forEach(id => {
-    const rec = _qualRegistros && _qualRegistros[id];
+    const rec = (typeof _qualGetReg === 'function' ? _qualGetReg(id) : (_qualRegistros && _qualRegistros[id]));
     if(rec && !rec.folha_impressa){
       window._qualFolhaSelIds.add(id);
       added++;
@@ -27502,7 +28198,7 @@ window.abrirFolhaLiberacaoLote = function(){
   const orderedIds = [
     ...visOrder.filter(id => selSet.has(id)),
     ...Array.from(selSet).filter(id => !visOrder.includes(id))
-  ].filter(id => _qualRegistros && _qualRegistros[id]);
+  ].filter(id => (typeof _qualGetReg === 'function' ? _qualGetReg(id) : (_qualRegistros && _qualRegistros[id])));
 
   if(!orderedIds.length){
     alert('Nenhum registro válido selecionado.');
@@ -27515,7 +28211,7 @@ window.abrirFolhaLiberacaoLote = function(){
   // Agrupa por modelo de equipamento para preencher Usuário/Senha padrão de cada modelo uma única vez
   const modelosMap = new Map(); // modelKey -> { nome, ids: [], padrao: {usuario, senha} }
   orderedIds.forEach(id => {
-    const rec = _qualRegistros[id] || {};
+    const rec = (typeof _qualGetReg === 'function' ? _qualGetReg(id) : (_qualRegistros && _qualRegistros[id])) || {};
     const eqNome = (rec.equipamento || 'SEM MODELO').trim();
     const mKey = eqNome.toUpperCase();
     if(!modelosMap.has(mKey)){
@@ -27605,7 +28301,7 @@ window.abrirFolhaLiberacaoLote = function(){
     const dbUpdates = [];
 
     orderedIds.forEach((id, i) => {
-      const rec = _qualRegistros[id] || {};
+      const rec = (typeof _qualGetReg === 'function' ? _qualGetReg(id) : (_qualRegistros && _qualRegistros[id])) || {};
       const selb = (rec.selb || '').toUpperCase().trim();
       const equipamento = rec.equipamento || '';
       const mKey = (equipamento || 'SEM MODELO').trim().toUpperCase();
@@ -27632,7 +28328,8 @@ window.abrirFolhaLiberacaoLote = function(){
         folha_impressa_ts: itemTs,
         folha_impressa_by: by
       };
-      _qualRegistros[id] = newRaw;
+      if(typeof _qualSyncRegLocal === 'function') _qualSyncRegLocal(id, newRaw);
+      else _qualRegistros[id] = newRaw;
       if(typeof _supaAuthed === 'function'){
         dbUpdates.push(_supaAuthed().from('qualidade_registros').update({ raw: newRaw }).eq('id', id));
       }
@@ -28834,8 +29531,17 @@ function _bipMobileRestoreCard(){
 }
 
 function renderFluxoLAB() {
+  const isAdmin = !!(currentUser && currentUser.isAdmin);
   const adminBtn = document.getElementById('btn-fluxolab-admin-toggle');
-  if (adminBtn) adminBtn.style.display = (currentUser && currentUser.isAdmin) ? '' : 'none';
+  if (adminBtn) adminBtn.style.display = isAdmin ? '' : 'none';
+  const clearAllBtn = document.getElementById('btn-fluxolab-limpar-todos');
+  if (clearAllBtn) clearAllBtn.style.display = isAdmin ? '' : 'none';
+  if (!isAdmin) {
+    const adminPanel = document.getElementById('fluxolab-admin-panel');
+    if (adminPanel) adminPanel.style.display = 'none';
+    const clearModal = document.getElementById('modal-fluxolab-limpar-todos');
+    if (clearModal) clearModal.remove();
+  }
   fluxolabStartListener();
   fluxolabStartChecklistsListener();
   // Inicia listener do log em background para que o badge funcione imediatamente
@@ -30158,9 +30864,268 @@ async function fluxolabAdminRemoveSelb() {
 }
 
 function fluxolabToggleAdminPanel() {
+  if (!currentUser || !currentUser.isAdmin) return;
   const panel = document.getElementById('fluxolab-admin-panel');
   if (panel) panel.style.display = panel.style.display === 'none' ? '' : 'none';
 }
+
+function _fluxolabContarBolsoes(data) {
+  const porBolsao = {};
+  let totalSelbs = 0;
+  let totalBolsoes = 0;
+  const src = (data && typeof data === 'object') ? data : {};
+  Object.entries(src).forEach(([bKey, items]) => {
+    if (!bKey || bKey.charAt(0) === '_' || !items || typeof items !== 'object') return;
+    const qtd = Object.entries(items).filter(([k, v]) => k && k.charAt(0) !== '_' && v && typeof v === 'object').length;
+    if (qtd > 0) {
+      porBolsao[bKey] = qtd;
+      totalSelbs += qtd;
+      totalBolsoes++;
+    }
+  });
+  return { totalSelbs, totalBolsoes, porBolsao };
+}
+
+function fluxolabAbrirLimparTodos() {
+  if (!currentUser || !currentUser.isAdmin) {
+    const msg = 'Apenas administradores podem limpar todos os bolsões.';
+    if (typeof showToast === 'function') showToast(msg, true);
+    else alert(msg);
+    return;
+  }
+
+  const resumo = _fluxolabContarBolsoes(_fluxolabData);
+  if (resumo.totalSelbs === 0) {
+    const msg = 'Todos os bolsões já estão vazios.';
+    if (typeof showToast === 'function') showToast(msg, false);
+    else if (typeof toast === 'function') toast(msg);
+    else alert(msg);
+    return;
+  }
+
+  const existente = document.getElementById('modal-fluxolab-limpar-todos');
+  if (existente) existente.remove();
+
+  const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const pillsHtml = Object.entries(resumo.porBolsao)
+    .sort((a, b) => b[1] - a[1])
+    .map(([bKey, qtd]) => {
+      const meta = (typeof FLUXOLAB_BOLSOES !== 'undefined') ? FLUXOLAB_BOLSOES.find(b => b.key === bKey) : null;
+      const label = meta ? (meta.icon + ' ' + meta.label) : bKey.replace(/_/g, ' ');
+      const color = meta ? meta.color : 'var(--text)';
+      const bg = meta ? meta.bg : 'var(--bg3)';
+      const border = meta ? meta.border : 'var(--border2)';
+      return '<span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;color:' + color + ';background:' + bg + ';border:1px solid ' + border + ';border-radius:8px;padding:3px 8px">' +
+        esc(label) + ' <strong style="font-family:var(--mono)">' + qtd + '</strong></span>';
+    }).join('');
+
+  const overlay = document.createElement('div');
+  overlay.id = 'modal-fluxolab-limpar-todos';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:999999;display:flex;align-items:center;justify-content:center;padding:20px;backdrop-filter:blur(4px)';
+
+  overlay.innerHTML =
+    '<div style="background:var(--bg2,#12161d);border:1px solid rgba(242,87,87,.45);border-radius:16px;width:540px;max-width:95vw;max-height:90vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.6);color:var(--text,#f8fafc)">' +
+      '<div style="padding:16px 20px;background:rgba(242,87,87,.1);border-bottom:1px solid rgba(242,87,87,.25);display:flex;align-items:center;justify-content:space-between;gap:12px">' +
+        '<div style="display:flex;align-items:center;gap:10px">' +
+          '<span style="font-size:20px">⚠️</span>' +
+          '<div>' +
+            '<div style="font-size:15px;font-weight:800;color:var(--danger,#ef4444)">Limpar Todos os Bolsões</div>' +
+            '<div style="font-size:11px;color:var(--muted)">Ação exclusiva de administrador · registrada no Log e na Auditoria</div>' +
+          '</div>' +
+        '</div>' +
+        '<button type="button" id="flab-limpar-todos-x" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;line-height:1;padding:2px 6px" title="Fechar">×</button>' +
+      '</div>' +
+      '<div style="padding:18px 20px;display:flex;flex-direction:column;gap:14px;overflow-y:auto">' +
+        '<div style="background:rgba(242,87,87,.08);border:1px solid rgba(242,87,87,.25);border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:1.5">' +
+          'Isso vai remover <strong style="color:#fff;font-family:var(--mono)">' + resumo.totalSelbs + ' SELB(s)</strong> de <strong style="color:#fff;font-family:var(--mono)">' + resumo.totalBolsoes + ' bolsão(ões)</strong> do FluxoLAB para todos os usuários em tempo real.' +
+          '<div style="font-size:11px;color:var(--muted);margin-top:4px">Histórico de produção, Qualidade e Checklists importados não serão apagados.</div>' +
+        '</div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;max-height:130px;overflow-y:auto">' + pillsHtml + '</div>' +
+        '<div>' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">' +
+            '<label for="flab-limpar-todos-comentario" style="font-size:11px;font-weight:700;color:var(--text);text-transform:uppercase;letter-spacing:.05em">Comentário obrigatório <span style="color:var(--danger,#ef4444)">*</span></label>' +
+            '<span id="flab-limpar-todos-chars" style="font-size:10px;color:var(--muted);font-family:var(--mono)">0/500</span>' +
+          '</div>' +
+          '<textarea id="flab-limpar-todos-comentario" rows="3" maxlength="500" placeholder="Descreva o motivo da limpeza geral (ex.: inventário físico, reorganização de bolsões, início de ciclo)..." style="width:100%;box-sizing:border-box;background:var(--bg3,#0d1117);border:1px solid var(--border2,#1f2733);border-radius:10px;padding:10px 12px;color:var(--text,#f8fafc);font-family:var(--font);font-size:13px;resize:vertical;outline:none"></textarea>' +
+          '<div id="flab-limpar-todos-hint" style="font-size:11px;color:var(--warn,#f59e0b);margin-top:5px">Informe um comentário (mínimo 3 caracteres) para liberar a limpeza.</div>' +
+        '</div>' +
+      '</div>' +
+      '<div style="padding:14px 20px;border-top:1px solid var(--border,#1f2733);display:flex;justify-content:flex-end;gap:10px;background:var(--bg3,#0d1117)">' +
+        '<button type="button" id="flab-limpar-todos-cancelar" style="background:var(--bg2);border:1px solid var(--border2);border-radius:9px;color:var(--muted);font-family:var(--font);font-size:12px;font-weight:700;padding:9px 16px;cursor:pointer">Cancelar</button>' +
+        '<button type="button" id="flab-limpar-todos-confirmar" disabled style="background:rgba(242,87,87,.2);border:1px solid rgba(242,87,87,.5);border-radius:9px;color:var(--danger,#ef4444);font-family:var(--font);font-size:12px;font-weight:800;padding:9px 18px;cursor:not-allowed;opacity:.45;transition:all .15s">🗑️ Confirmar limpeza</button>' +
+      '</div>' +
+    '</div>';
+
+  document.body.appendChild(overlay);
+
+  const textarea   = overlay.querySelector('#flab-limpar-todos-comentario');
+  const charsEl    = overlay.querySelector('#flab-limpar-todos-chars');
+  const hintEl     = overlay.querySelector('#flab-limpar-todos-hint');
+  const btnConfirm = overlay.querySelector('#flab-limpar-todos-confirmar');
+  const btnCancel  = overlay.querySelector('#flab-limpar-todos-cancelar');
+  const btnX       = overlay.querySelector('#flab-limpar-todos-x');
+  let busy = false;
+
+  const fechar = () => {
+    if (busy) return;
+    document.removeEventListener('keydown', onKey);
+    overlay.remove();
+  };
+  const onKey = (ev) => {
+    if (ev.key === 'Escape') fechar();
+  };
+  document.addEventListener('keydown', onKey);
+
+  const syncValid = () => {
+    const val = (textarea.value || '').trim();
+    charsEl.textContent = (textarea.value || '').length + '/500';
+    const ok = val.length >= 3;
+    btnConfirm.disabled = !ok || busy;
+    btnConfirm.style.opacity = ok && !busy ? '1' : '.45';
+    btnConfirm.style.cursor = ok && !busy ? 'pointer' : 'not-allowed';
+    btnConfirm.style.background = ok ? 'rgba(242,87,87,.25)' : 'rgba(242,87,87,.15)';
+    if (ok) {
+      hintEl.textContent = 'Pronto para confirmar. O comentário será salvo no Log e na Auditoria.';
+      hintEl.style.color = 'var(--accent,#10b981)';
+      textarea.style.borderColor = 'rgba(16,185,129,.45)';
+    } else {
+      hintEl.textContent = 'Informe um comentário (mínimo 3 caracteres) para liberar a limpeza.';
+      hintEl.style.color = 'var(--warn,#f59e0b)';
+      textarea.style.borderColor = 'var(--border2,#1f2733)';
+    }
+  };
+
+  textarea.addEventListener('input', syncValid);
+  btnCancel.onclick = fechar;
+  btnX.onclick = fechar;
+  overlay.addEventListener('click', ev => { if (ev.target === overlay) fechar(); });
+
+  btnConfirm.onclick = async () => {
+    if (busy) return;
+    if (!currentUser || !currentUser.isAdmin) {
+      alert('Apenas administradores podem limpar todos os bolsões.');
+      fechar();
+      return;
+    }
+    const comentario = (textarea.value || '').trim();
+    if (comentario.length < 3) {
+      syncValid();
+      textarea.focus();
+      return;
+    }
+
+    busy = true;
+    btnConfirm.disabled = true;
+    btnCancel.disabled = true;
+    textarea.disabled = true;
+    btnConfirm.textContent = '⏳ Limpando bolsões...';
+    btnConfirm.style.cursor = 'wait';
+
+    try {
+      await _fluxolabExecutarLimparTodos(comentario);
+      busy = false;
+      fechar();
+    } catch (e) {
+      busy = false;
+      btnCancel.disabled = false;
+      textarea.disabled = false;
+      btnConfirm.textContent = '🗑️ Confirmar limpeza';
+      syncValid();
+      const errMsg = 'Erro ao limpar bolsões: ' + (e && e.message ? e.message : e);
+      if (typeof showToast === 'function') showToast(errMsg, true);
+      else alert(errMsg);
+    }
+  };
+
+  setTimeout(() => { try { textarea.focus(); } catch (e) {} }, 40);
+}
+
+async function _fluxolabExecutarLimparTodos(comentario) {
+  if (!currentUser || !currentUser.isAdmin) {
+    throw new Error('Apenas administradores podem limpar todos os bolsões.');
+  }
+  const cleanComment = String(comentario || '').trim();
+  if (cleanComment.length < 3) {
+    throw new Error('Comentário obrigatório para limpar todos os bolsões.');
+  }
+
+  // Lê estado mais recente antes de limpar para registrar totais exatos
+  let estadoAtual = _fluxolabData || {};
+  try {
+    const fresh = (_db && typeof _db.reloadBlob === 'function')
+      ? await _db.reloadBlob('fluxolab')
+      : await dbGet('/fluxolab');
+    if (fresh && typeof fresh === 'object') estadoAtual = _fluxolabSanitizeAndAutoDedupe(fresh);
+  } catch (e) {}
+
+  const resumo = _fluxolabContarBolsoes(estadoAtual);
+
+  // Limpa todos os bolsões no Supabase e sincroniza em tempo real com outros clientes
+  if (_db && typeof _db.fluxolabClearAll === 'function') {
+    await _db.fluxolabClearAll();
+  } else {
+    await dbSet('/fluxolab', {});
+  }
+
+  _fluxolabData = {};
+  window._fluxolabLastSig = '';
+
+  const resumoBolsoesTxt = Object.entries(resumo.porBolsao)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([k, q]) => k.replace(/_/g, ' ') + ': ' + q)
+    .join(' · ');
+
+  // Registra no Log do FluxoLAB (1 entrada consolidada com o comentário)
+  if (typeof _fluxolabLogEntry === 'function') {
+    _fluxolabLogEntry(
+      'TODOS OS BOLSÕES',
+      resumo.totalBolsoes + ' bolsão(ões) · ' + resumo.totalSelbs + ' SELB(s)',
+      '— (limpeza geral admin)',
+      resumoBolsoesTxt || 'Limpeza geral',
+      {
+        tipo: 'limpeza_geral',
+        automatico: false,
+        obs: cleanComment,
+        motivo: cleanComment,
+        titulo: 'Limpeza geral de bolsões',
+      }
+    );
+  }
+
+  // Registra também na Auditoria crítica (app_audit_log)
+  if (typeof window.auditLog === 'function') {
+    window.auditLog('fluxolab_limpar_todos_bolsoes', 'fluxolab', 'ALL', {
+      comentario: cleanComment,
+      total_selbs: resumo.totalSelbs,
+      total_bolsoes: resumo.totalBolsoes,
+      por_bolsao: resumo.porBolsao,
+    });
+  }
+
+  // Atualiza UI local e abas dependentes
+  if (typeof _fluxolabRenderGrid === 'function') _fluxolabRenderGrid();
+  if (typeof _fluxolabUpdateTimestamp === 'function') _fluxolabUpdateTimestamp();
+  if (typeof _fluxolabActiveTab !== 'undefined') {
+    if (_fluxolabActiveTab === 'modelos' && typeof fluxolabRenderModelos === 'function') {
+      try { fluxolabRenderModelos(); } catch (e) {}
+    } else if (_fluxolabActiveTab === 'checklists' && typeof fluxolabRenderChecklistsImported === 'function') {
+      try { fluxolabRenderChecklistsImported(); } catch (e) {}
+    } else if ((_fluxolabActiveTab === 'pendencias' || _fluxolabActiveTab === 'complexas' || _fluxolabActiveTab === 'termicas') && typeof window.pendRefreshBolsoesLive === 'function') {
+      try { window.pendRefreshBolsoesLive(); } catch (e) {}
+    } else if (_fluxolabActiveTab === 'planejamento' && typeof window.planRefreshBolsoesLive === 'function') {
+      try { window.planRefreshBolsoesLive(); } catch (e) {}
+    }
+  }
+  if (typeof _fmovQueue !== 'undefined' && _fmovQueue.length && typeof _fmovRefreshChips === 'function') {
+    _fmovRefreshChips();
+  }
+
+  const okMsg = '🗑️ Todos os bolsões foram limpos (' + resumo.totalSelbs + ' SELB(s) removidos).';
+  if (typeof showToast === 'function') showToast(okMsg, false);
+  else if (typeof toast === 'function') toast(okMsg);
+}
+window.fluxolabAbrirLimparTodos = fluxolabAbrirLimparTodos;
 
 // ════════════════════════════════════════════════════════
 // RELATÓRIO DE QUALIDADE POR USUÁRIO
@@ -35028,9 +35993,12 @@ async function fluxolabVerificarPedidosRegistrados(btn) {
 */
 
 
-// ── v2: timestamp de boot + set de bipes em andamento (anti-loop / anti-histórico) ──
+// ── v2: timestamp de boot + set de bipes em andamento + mutex global de baixa ──
 window._labBootTs = window._labBootTs || Date.now();
 window._labBipesEmAndamento = window._labBipesEmAndamento || new Set();
+window._labBaixaLoteEstado = window._labBaixaLoteEstado || null;
+window._labPietroRpcEmAndamento = !!window._labPietroRpcEmAndamento;
+window._labBaixaLoteConfirmando = !!window._labBaixaLoteConfirmando;
 const _LAB_HIST_MS = 10 * 24 * 60 * 60 * 1000; // 10 dias — entregas mais antigas que isso são histórico
 
 // ── 1. Injetar <th>Código</th> na tabela assim que o DOM estiver pronto ──────
@@ -35129,8 +36097,11 @@ window._loadBolsaoLocksSupabase = function(){
     _bolsaoRealtimeChannel = true; // apenas marca "já registrado" (guarda de idempotência)
     window._fluxolabStateOn('bolsao_locks_v2', function(payload){
       if(payload.new && payload.new.data && typeof payload.new.data === 'object'){
+        var prevJson = '', nextJson = '';
+        try { prevJson = JSON.stringify(window._bolsaoLocks || {}); nextJson = JSON.stringify(payload.new.data); } catch(_){}
         window._bolsaoLocks = payload.new.data;
-        try { localStorage.setItem('_bolsaoLocks_v1', JSON.stringify(window._bolsaoLocks)); } catch(e){}
+        try { localStorage.setItem('_bolsaoLocks_v1', nextJson || JSON.stringify(window._bolsaoLocks)); } catch(e){}
+        if(prevJson && nextJson && prevJson === nextJson) return;
         if(document.getElementById('view-pecas')?.classList.contains('active'))
           window._renderSolicitacoesPanel('pecas-solicitacoes-panel','');
         if(document.getElementById('subview-pecas-a')?.style.display !== 'none')
@@ -35184,6 +36155,33 @@ window._bolsaoUnlock = function(groupKey){
   if(document.getElementById('subview-pecas-a')?.style.display !== 'none') window._renderSolicitacoesPanel('pecas-a-solicitacoes-panel','');
 };
 
+window._isBolsaoPedidoFeito = function(groupKey){
+  var pf = window._bolsaoLocks && window._bolsaoLocks.__pedidoFeito;
+  return !!(pf && typeof pf === 'object' && pf[groupKey]);
+};
+
+window._toggleBolsaoPedidoFeito = function(groupKey, checked){
+  if(!groupKey) return;
+  if(!window._bolsaoLocks || typeof window._bolsaoLocks !== 'object') window._bolsaoLocks = {};
+  if(!window._bolsaoLocks.__pedidoFeito || typeof window._bolsaoLocks.__pedidoFeito !== 'object'){
+    window._bolsaoLocks.__pedidoFeito = {};
+  }
+  if(checked) window._bolsaoLocks.__pedidoFeito[groupKey] = Date.now();
+  else delete window._bolsaoLocks.__pedidoFeito[groupKey];
+  window._saveBolsaoLocks();
+
+  // Atualiza visualmente todos os cards correspondentes imediatamente (preserva scroll e inputs digitados)
+  var cards = document.querySelectorAll('.bolsao-card[data-group-key]');
+  for(var i = 0; i < cards.length; i++){
+    if(cards[i].getAttribute('data-group-key') !== groupKey) continue;
+    cards[i].classList.toggle('is-pedido-feito', !!checked);
+    var chk = cards[i].querySelector('.bolsao-pedido-chk');
+    if(chk) chk.checked = !!checked;
+    var wrap = cards[i].querySelector('.bolsao-pedido-chk-wrap');
+    if(wrap) wrap.classList.toggle('is-checked', !!checked);
+  }
+};
+
 // CSS dos bolsões — aproveitamento total até as bordas + colunas vazias compactas
 (function(){
   if(document.getElementById('bolsoes-css')) return;
@@ -35215,16 +36213,29 @@ window._bolsaoUnlock = function(groupKey){
     '.bolsao-list::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,.58)}'+
     '@container (min-width:640px){.bolsao-col-has-items .bolsao-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start}}'+
     '@container (min-width:1020px){.bolsao-col-has-items .bolsao-list{grid-template-columns:repeat(3,minmax(0,1fr))}}'+
-    '.bolsao-card{background:#151c2c;border:1px solid rgba(0,229,255,.32);border-left:4px solid #00e5ff;border-radius:10px;padding:10px 11px;cursor:grab;transition:border-color .15s ease,box-shadow .15s ease;box-shadow:0 2px 8px rgba(0,0,0,.55);min-width:0;overflow-wrap:break-word;-webkit-font-smoothing:antialiased;transform:translateZ(0)}'+
+    '.bolsao-card{background:#151c2c;border:1px solid rgba(0,229,255,.32);border-left:4px solid #00e5ff;border-radius:10px;padding:10px 11px;cursor:grab;transition:background .18s ease,border-color .15s ease,box-shadow .15s ease;box-shadow:0 2px 8px rgba(0,0,0,.55);min-width:0;overflow-wrap:break-word;-webkit-font-smoothing:antialiased;transform:translateZ(0)}'+
     '.bolsao-card:hover{box-shadow:0 4px 14px rgba(0,0,0,.8), 0 0 10px rgba(0,229,255,.25);border-color:rgba(0,229,255,.7)}'+
     '.bolsao-card.locked,.bolsao-card.locked-stock,.bolsao-card.locked-pedido{border-style:solid;border-color:rgba(255,102,0,.7);border-left-color:#ff6600;box-shadow:0 2px 8px rgba(0,0,0,.7), 0 0 10px rgba(255,102,0,.22)}'+
     '.bolsao-card.locked:hover,.bolsao-card.locked-stock:hover,.bolsao-card.locked-pedido:hover{border-color:#ff6600;box-shadow:0 4px 14px rgba(0,0,0,.8), 0 0 14px rgba(255,102,0,.4)}'+
+    '.bolsao-card.is-pedido-feito,.bolsao-card.locked.is-pedido-feito,.bolsao-card.locked-stock.is-pedido-feito,.bolsao-card.locked-pedido.is-pedido-feito{background:linear-gradient(180deg,rgba(24,96,65,.74) 0%,rgba(16,68,46,.82) 100%);border-color:rgba(61,214,140,.82);border-left-color:#3dd68c;box-shadow:0 2px 10px rgba(0,0,0,.65),0 0 12px rgba(61,214,140,.24)}'+
+    '.bolsao-card.is-pedido-feito:hover,.bolsao-card.locked.is-pedido-feito:hover,.bolsao-card.locked-stock.is-pedido-feito:hover,.bolsao-card.locked-pedido.is-pedido-feito:hover{border-color:#3dd68c;box-shadow:0 4px 14px rgba(0,0,0,.8),0 0 15px rgba(61,214,140,.38)}'+
+    '.bolsao-card.is-pedido-feito .bolsao-item{background:rgba(7,30,20,.52)!important;border-color:rgba(61,214,140,.26)!important}'+
+    '.bolsao-pedido-chk-wrap{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:6px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.18);color:#cbd5e1;font-size:9.5px;font-weight:700;cursor:pointer;user-select:none;white-space:nowrap;line-height:1.3;transition:all .15s;flex-shrink:0}'+
+    '.bolsao-pedido-chk-wrap:hover{border-color:rgba(61,214,140,.65);color:#ffffff}'+
+    '.bolsao-pedido-chk-wrap.is-checked{background:rgba(61,214,140,.22);border-color:#3dd68c;color:#6ee7b7}'+
+    '.bolsao-pedido-chk{width:12px;height:12px;margin:0;cursor:pointer;accent-color:#3dd68c}'+
     '.bolsao-card.drag-ghost{opacity:.45}'+
     '.bolsao-lock-btn{background:rgba(255,102,0,.18);border:1px solid rgba(255,102,0,.8);border-radius:6px;color:#ff944d;font-size:9.5px;font-weight:800;padding:2px 6px;cursor:pointer;transition:all .15s;text-transform:uppercase;letter-spacing:0.3px;white-space:nowrap;line-height:1.35}'+
     '.bolsao-lock-btn:hover{background:#ff6600;color:#000000}'+
     '.bolsao-col-stock,.bolsao-col-pedido{background:#0d1320;border:1px dashed rgba(0,229,255,.3)}'+
     '.bolsao-col-stock.drop-hover,.bolsao-col-pedido.drop-hover{background:#111a2d;border-color:rgba(0,229,255,.75)}'+
     '.bolsao-item-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}'+
+    '.bolsao-card.is-pedido-feito .bolsao-item.is-baixando-agora,.bolsao-item.is-baixando-agora{border-color:#00e5ff!important;box-shadow:0 0 10px rgba(0,229,255,.32)!important}'+
+    '.bolsao-card.is-baixando-lote{border-color:#00e5ff;box-shadow:0 0 14px rgba(0,229,255,.28)}'+
+    '.bolsao-baixar-tudo-btn{margin-top:8px;width:100%;display:flex;align-items:center;justify-content:center;gap:6px;background:rgba(61,214,140,.16);border:1px solid #3dd68c;border-radius:8px;color:#3dd68c;font-family:var(--font);font-size:11px;font-weight:800;letter-spacing:0.4px;text-transform:uppercase;padding:7px 10px;cursor:pointer;transition:all .15s;line-height:1.2}'+
+    '.bolsao-baixar-tudo-btn:hover:not(:disabled){background:rgba(61,214,140,.28);box-shadow:0 0 10px rgba(61,214,140,.25)}'+
+    '.bolsao-baixar-tudo-btn:disabled{opacity:.5;cursor:not-allowed}'+
+    '.bolsao-baixar-tudo-btn.is-running{background:rgba(0,229,255,.16);border-color:#00e5ff;color:#00e5ff;opacity:1;cursor:wait;text-transform:none;letter-spacing:0.2px}'+
     '.bolsao-card .cod-sugerido-wrap,#pecas-triados-pedidos-grid .cod-sugerido-wrap{max-width:100%;margin-left:0!important}'+
     '@media (max-width:768px){.bolsao-col,.bolsao-col.bolsao-col-empty{flex:0 0 260px;min-width:240px;max-width:none;opacity:1}}';
   document.head.appendChild(st);
@@ -35264,6 +36275,9 @@ window._renderSolicitacoesPanel = function(panelId, q){
     // Mantém o painel sempre visível com as 4 colunas (vazias) — não some mais
     // quando não há solicitações pendentes no momento.
     panel.style.display = 'block';
+    var emptyBaixarSugBtn = (currentUser && currentUser.isAdmin)
+      ? '<button type="button" disabled style="background:rgba(0,229,255,.1);border:1px solid rgba(0,229,255,.35);border-radius:8px;color:#00e5ff;font-family:var(--font);font-size:11px;font-weight:700;padding:5px 12px;cursor:not-allowed;opacity:.4;pointer-events:none">⚡ Baixar Todas (Sugeridos)</button>'
+      : '';
     var emptyMarcarBtn = (currentUser && currentUser.isAdmin)
       ? '<button onclick="marcarTodasPecasLidas()" style="background:rgba(61,214,140,.1);border:1px solid rgba(61,214,140,.35);border-radius:8px;color:var(--accent2);font-family:var(--font);font-size:11px;font-weight:600;padding:5px 12px;cursor:pointer;opacity:.4;pointer-events:none">✓ Marcar todas como lidas</button>'
       : '';
@@ -35286,7 +36300,8 @@ window._renderSolicitacoesPanel = function(panelId, q){
           + '<span style="background:#00e5ff;color:#000;border-radius:20px;font-size:11px;font-weight:900;padding:2px 9px">0</span>'
           + '<span style="font-size:10px;color:rgba(255,255,255,.6);margin-left:4px">arraste para travar em outro bolsão</span>'
         + '</div>'
-        + '<div style="display:flex;align-items:center;gap:10px">'
+        + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
+          + emptyBaixarSugBtn
           + emptyMarcarBtn
           + '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:11px;font-weight:600;color:var(--muted);user-select:none" title="Imprimir automaticamente via spool ao receber nova solicitação">'
             + '<input type="checkbox" id="chk-auto-print-pecas" ' + (typeof _autoPrintPecasEnabled === 'function' && _autoPrintPecasEnabled() ? 'checked' : '') + ' onchange="toggleAutoPrintPecas(this.checked)" style="width:13px;height:13px;cursor:pointer;accent-color:#00e5ff">'
@@ -35303,6 +36318,25 @@ window._renderSolicitacoesPanel = function(panelId, q){
 
   var isAdmin = currentUser && currentUser.isAdmin;
   panel.style.display = 'block';
+
+  var _loteGlobalAtivo = !!(window._labBaixaLoteEstado && window._labBaixaLoteEstado.global);
+  var _algumLoteAtivo  = !!window._labBaixaLoteEstado;
+  var _safePanelIdAttr = String(panelId || '').replace(/'/g, "\\'");
+
+  var baixarTodasSugBtn = isAdmin ? (
+    _loteGlobalAtivo
+      ? '<button type="button" onclick="event.stopPropagation();window.pararBaixaTodasSugeridas()" '
+          + 'title="Interromper após finalizar a peça em andamento" '
+          + 'style="background:rgba(248,113,113,.16);border:1px solid rgba(248,113,113,.55);border-radius:8px;color:#fca5a5;font-family:var(--font);font-size:11px;font-weight:800;padding:5px 12px;cursor:pointer;white-space:nowrap">'
+          + (window._labBaixaLoteEstado.cancelarSolicitado ? '⏳ Parando...' : '⏹ Parar baixa (' + (window._labBaixaLoteEstado.atual || 0) + '/' + (window._labBaixaLoteEstado.total || 0) + ')')
+          + '</button>'
+      : '<button type="button"' + (_algumLoteAtivo ? ' disabled' : '')
+          + ' onclick="event.stopPropagation();window.baixarTodasPecasSugeridas(\'' + _safePanelIdAttr + '\')" '
+          + 'title="Tenta baixar todas as peças com código sugerido (1º mais usado → se falhar, tenta o 2º mais usado; sem 2º mantém pendente)" '
+          + 'style="background:rgba(0,229,255,.13);border:1px solid rgba(0,229,255,.48);border-radius:8px;color:#00e5ff;font-family:var(--font);font-size:11px;font-weight:700;padding:5px 12px;cursor:' + (_algumLoteAtivo ? 'not-allowed;opacity:.45' : 'pointer') + ';white-space:nowrap">'
+          + '⚡ Baixar Todas (Sugeridos)'
+          + '</button>'
+  ) : '';
 
   var marcarTodasBtn = isAdmin
     ? '<button onclick="marcarTodasPecasLidas()" style="background:rgba(61,214,140,.1);border:1px solid rgba(61,214,140,.35);border-radius:8px;color:var(--accent2);font-family:var(--font);font-size:11px;font-weight:600;padding:5px 12px;cursor:pointer">✓ Marcar todas como lidas</button>'
@@ -35324,7 +36358,7 @@ window._renderSolicitacoesPanel = function(panelId, q){
   var byBolsao = {}; window._BOLSOES_PECAS.forEach(function(b){ byBolsao[b.key]=[]; });
   Object.keys(groups).forEach(function(gk){
     var g = groups[gk];
-    var locked = window._bolsaoLocks[gk];
+    var locked = (gk !== '__pedidoFeito' && window._bolsaoLocks && typeof window._bolsaoLocks[gk] === 'string') ? window._bolsaoLocks[gk] : null;
     var bk = locked || window._bucketByAge(now - g.maxTs);
     if(!byBolsao[bk]) bk = 'b60';
     byBolsao[bk].push({ key: gk, group: g, locked: !!locked });
@@ -35334,12 +36368,26 @@ window._renderSolicitacoesPanel = function(panelId, q){
     byBolsao[bk].sort(function(a,b){ return (a.group.minTs||0) - (b.group.minTs||0); });
   });
 
+  function _escCardAttr(s){
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
   function renderCard(entry){
     var gk         = entry.key;
+    var gkAttr     = _escCardAttr(gk);
     var groupItems = entry.group.items;
     var first      = groupItems[0][1];
     var selb       = first.selb || '—';
     var tempoAtras = _tempoAtras(entry.group.maxTs);
+    var loteAtual  = window._labBaixaLoteEstado || null;
+    var isCardBatchActive = !!(loteAtual && !loteAtual.global && loteAtual.groupKey === gk);
+    var isGlobalCardNow   = !!(loteAtual && loteAtual.global && loteAtual.groupKey === gk);
+    var isAnyBatchActive  = !!loteAtual;
+    var isPedidoFeito     = typeof window._isBolsaoPedidoFeito === 'function' && window._isBolsaoPedidoFeito(gk);
     var lockedTarget = entry.locked ? window._bolsaoLocks[gk] : null;
     var targetBolsao = lockedTarget ? window._BOLSOES_PECAS.find(function(b){ return b.key === lockedTarget; }) : null;
     var lockedCls  = entry.locked
@@ -35354,9 +36402,16 @@ window._renderSolicitacoesPanel = function(panelId, q){
       var p   = en[1];
       var safeSelb = (selb||'').replace(/'/g,'');
       var safeId   = id.replace(/'/g,'');
+      var itemLocked = isCardBatchActive || !!(window._labBipesEmAndamento && window._labBipesEmAndamento.has(id));
+      var isItemNow  = !!(loteAtual && loteAtual.itemAtualId === id);
+      var disAttr    = itemLocked ? ' disabled' : '';
+      var disStyle   = itemLocked ? ';opacity:.5;cursor:not-allowed' : '';
 
       var qtdLabel = (p.quantidade > 1)
         ? '<span style="background:rgba(255,102,0,.15);color:#ff6600;border:1px solid rgba(255,102,0,.4);border-radius:6px;font-size:10px;font-weight:800;padding:1px 7px;margin-left:4px">x' + p.quantidade + '</span>'
+        : '';
+      var nowBadge = isItemNow
+        ? '<span style="background:rgba(0,229,255,.18);color:#00e5ff;border:1px solid rgba(0,229,255,.55);border-radius:6px;font-size:9.5px;font-weight:800;padding:1px 6px;margin-left:auto;white-space:nowrap">⏳ Baixando...</span>'
         : '';
       var obsHtml = (function(){
         if(!p.obs) return '';
@@ -35373,33 +36428,65 @@ window._renderSolicitacoesPanel = function(panelId, q){
 
       var btnHtml = isAdmin ? (
         '<div style="display:flex;align-items:center;gap:5px;margin-top:7px;flex-wrap:nowrap" onmousedown="event.stopPropagation()">'
-          + '<input id="bipe-' + safeId + '" type="text" placeholder="🔍 Bipe o código..." '
+          + '<input id="bipe-' + safeId + '" type="text" placeholder="🔍 Bipe o código..."' + disAttr + ' '
             + 'onmousedown="event.stopPropagation()" '
-            + 'style="flex:1 1 60px;min-width:0;background:#090d16;border:1px solid rgba(0,229,255,.3);border-radius:8px;color:#ffffff;font-family:var(--font);font-size:11.5px;font-weight:600;padding:5px 8px;outline:none" '
+            + 'style="flex:1 1 60px;min-width:0;background:#090d16;border:1px solid rgba(0,229,255,.3);border-radius:8px;color:#ffffff;font-family:var(--font);font-size:11.5px;font-weight:600;padding:5px 8px;outline:none' + disStyle + '" '
             + 'onkeydown="if(event.key===\'Enter\'){ event.preventDefault(); window.entregarPecaComCodigo(\'' + safeId + '\',\'' + safeSelb + '\'); }" />'
-          + '<button onclick="event.stopPropagation();window.entregarPecaComCodigo(\'' + safeId + '\',\'' + safeSelb + '\')" '
-            + 'style="background:rgba(61,214,140,.2);border:1px solid #3dd68c;border-radius:8px;color:#3dd68c;font-size:11px;font-weight:800;padding:5px 9px;cursor:pointer;white-space:nowrap;flex-shrink:0">✓ Entregar</button>'
-          + '<button onclick="event.stopPropagation();removerSolicitacaoPeca(\'' + safeId + '\',\'' + safeSelb + '\')" '
-            + 'style="background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.2);border-radius:8px;color:#ffffff;font-size:12px;font-weight:700;padding:5px 8px;cursor:pointer;flex-shrink:0">×</button>'
+          + '<button' + disAttr + ' onclick="event.stopPropagation();window.entregarPecaComCodigo(\'' + safeId + '\',\'' + safeSelb + '\')" '
+            + 'style="background:rgba(61,214,140,.2);border:1px solid #3dd68c;border-radius:8px;color:#3dd68c;font-size:11px;font-weight:800;padding:5px 9px;cursor:pointer;white-space:nowrap;flex-shrink:0' + disStyle + '">✓ Entregar</button>'
+          + '<button' + disAttr + ' onclick="event.stopPropagation();removerSolicitacaoPeca(\'' + safeId + '\',\'' + safeSelb + '\')" '
+            + 'style="background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.2);border-radius:8px;color:#ffffff;font-size:12px;font-weight:700;padding:5px 8px;cursor:pointer;flex-shrink:0' + disStyle + '">×</button>'
         + '</div>'
       ) : '';
 
-      return '<div class="bolsao-item" data-sol-id="' + safeId + '" style="background:rgba(0,0,0,.3);border:1px solid #000;box-shadow:inset 0 1px 0 rgba(255,255,255,.05);border-radius:9px;padding:7px 9px;margin-top:6px">'
+      return '<div class="bolsao-item' + (isItemNow ? ' is-baixando-agora' : '') + '" data-sol-id="' + safeId + '" style="background:rgba(0,0,0,.3);border:1px solid #000;box-shadow:inset 0 1px 0 rgba(255,255,255,.05);border-radius:9px;padding:7px 9px;margin-top:6px">'
         + '<div class="bolsao-item-row">'
           + '<span style="font-size:13px;font-weight:800;color:#ff6600;letter-spacing:0.3px;line-height:1.25">🔩 ' + (p.peca||'—') + qtdLabel + '</span>'
+          + nowBadge
         + '</div>'
         + obsHtml
         + btnHtml
       + '</div>';
     }).join('');
 
-    return '<div class="bolsao-card'+lockedCls+'" draggable="true" '
+    var baixarTudoBtnHtml = '';
+    if (isAdmin && (groupItems.length >= 2 || isCardBatchActive)) {
+      var btLabel = isCardBatchActive
+        ? ('⏳ Baixando ' + (loteAtual.atual || 0) + '/' + (loteAtual.total || groupItems.length)
+            + (loteAtual.pecaAtual ? (' · ' + _escCardAttr(loteAtual.pecaAtual)) : '') + '...')
+        : ('✓✓ BAIXAR TUDO (' + groupItems.length + ' peças)');
+      var btCls = 'bolsao-baixar-tudo-btn' + (isCardBatchActive ? ' is-running' : '');
+      var btDis = (isCardBatchActive || isAnyBatchActive) ? ' disabled' : '';
+      var btTitle = isCardBatchActive
+        ? 'Baixa sequencial em andamento (1 peça por vez)'
+        : (isAnyBatchActive
+            ? 'Aguarde a baixa em lote em andamento finalizar'
+            : 'Dar baixa sequencial (1 por vez) no sistema do Pietro em todas as peças deste card');
+      baixarTudoBtnHtml = '<button type="button" draggable="false" class="' + btCls + '"' + btDis
+        + ' data-group-key="' + gkAttr + '"'
+        + ' title="' + _escCardAttr(btTitle) + '"'
+        + ' onmousedown="event.stopPropagation()"'
+        + ' onclick="event.stopPropagation();window.baixarTudoCardPecas(this.dataset.groupKey,this)">'
+        + btLabel
+        + '</button>';
+    }
+
+    var pedidoChkHtml = '<label class="bolsao-pedido-chk-wrap' + (isPedidoFeito ? ' is-checked' : '') + '" '
+      + 'title="Marcar pedido como feito (destaca o card em verde)" draggable="false" '
+      + 'onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">'
+      + '<input type="checkbox" class="bolsao-pedido-chk" data-group-key="' + gkAttr + '"' + (isPedidoFeito ? ' checked' : '')
+      + ' onchange="window._toggleBolsaoPedidoFeito(this.dataset.groupKey,this.checked)" />'
+      + '<span>Pedido feito</span>'
+      + '</label>';
+
+    return '<div class="bolsao-card'+lockedCls+(isPedidoFeito ? ' is-pedido-feito' : '')+((isCardBatchActive || isGlobalCardNow) ? ' is-baixando-lote' : '')+'" data-group-key="'+gkAttr+'" draggable="'+((isCardBatchActive || isAnyBatchActive) ? 'false' : 'true')+'" '
       + 'ondragstart="window._bolsaoDragStart(event,\''+gk.replace(/'/g,"\\'")+'\')" '
       + 'ondragend="window._bolsaoDragEnd(event)">'
       + '<div style="display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap">'
         + '<div style="display:flex;align-items:center;gap:5px;flex-shrink:0">'
           + '<div style="font-family:var(--mono);font-weight:800;color:#ff6600;font-size:15px;letter-spacing:0.5px;white-space:nowrap;-webkit-font-smoothing:antialiased">' + selb + '</div>'
           + '<button data-selb="' + selb.replace(/"/g,'&quot;') + '" onmousedown="event.stopPropagation()" onclick="event.stopPropagation();window._copiarSelb(this.dataset.selb,this)" title="Copiar SELB" style="background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.2);border-radius:5px;color:#ffffff;font-size:10px;font-weight:700;padding:2px 6px;cursor:pointer;line-height:1;flex-shrink:0;transition:all .15s">⎘</button>'
+          + pedidoChkHtml
         + '</div>'
         + '<div style="display:flex;align-items:center;gap:4px;flex-shrink:0">'
           + '<span style="font-size:10px;color:#ffffff;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);padding:2px 6px;border-radius:6px;white-space:nowrap;font-weight:600;line-height:1.3">⏱ ' + tempoAtras + '</span>'
@@ -35409,6 +36496,7 @@ window._renderSolicitacoesPanel = function(panelId, q){
       + '<div style="font-size:12.5px;color:#ffffff;font-weight:700;margin-top:4px;line-height:1.25">' + (first.nome||'—') + ' <span style="color:#94a3b8;font-weight:600">· ' + (first.setor||'—') + '</span></div>'
       + (first.equipamento ? '<div style="font-size:11px;color:#cbd5e1;font-weight:600;margin-top:2px;line-height:1.25">' + first.equipamento + '</div>' : '')
       + itemsHtml
+      + baixarTudoBtnHtml
     + '</div>';
   }
 
@@ -35455,6 +36543,37 @@ window._renderSolicitacoesPanel = function(panelId, q){
 
   var _popCollapsed = (function(){ try{ return localStorage.getItem('bolsoes-panel-collapsed-'+panelId)==='1'; }catch(e){ return false; } })();
 
+  var _loteGlobalBarHtml = '';
+  if (_loteGlobalAtivo) {
+    var _lg = window._labBaixaLoteEstado;
+    var _lgTot = Math.max(1, _lg.total || 1);
+    var _lgAtu = Math.min(_lgTot, _lg.atual || 0);
+    var _lgPct = Math.round((_lgAtu / _lgTot) * 100);
+    var _lgTent = _lg.tentativaLabel ? (' · <span style="color:#fbbf24">' + _escCardAttr(_lg.tentativaLabel) + '</span>') : '';
+    _loteGlobalBarHtml = ''
+      + '<div style="margin-bottom:12px;padding:10px 14px;background:rgba(0,229,255,.07);border:1px solid rgba(0,229,255,.42);border-radius:10px">'
+        + '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px">'
+          + '<div style="color:#e2e8f0;font-weight:700">'
+            + '⏳ Baixando sugeridos: <span style="color:#00e5ff">' + _lgAtu + '/' + (_lg.total || 0) + '</span>'
+            + (_lg.selb ? (' · SELB <span style="color:#ff8533;font-family:var(--mono)">' + _escCardAttr(_lg.selb) + '</span>') : '')
+            + (_lg.pecaAtual ? (' — ' + _escCardAttr(_lg.pecaAtual)) : '')
+            + _lgTent
+          + '</div>'
+          + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;font-weight:700">'
+            + '<span style="color:#4ade80">✅ 1º cód: ' + (_lg.ok1 || 0) + '</span>'
+            + '<span style="color:#38bdf8">🔁 2º cód: ' + (_lg.ok2 || 0) + '</span>'
+            + '<span style="color:#fbbf24">⏸ Mantidas: ' + (_lg.mantidas || 0) + '</span>'
+            + '<button type="button" onclick="event.stopPropagation();window.pararBaixaTodasSugeridas()" style="background:rgba(248,113,113,.16);border:1px solid rgba(248,113,113,.5);border-radius:6px;color:#fca5a5;font-size:11px;font-weight:700;padding:3px 10px;cursor:pointer">'
+              + (_lg.cancelarSolicitado ? '⏳ Parando...' : '⏹ Parar')
+            + '</button>'
+          + '</div>'
+        + '</div>'
+        + '<div style="height:5px;background:rgba(255,255,255,.08);border-radius:99px;overflow:hidden;margin-top:8px">'
+          + '<div style="height:100%;width:' + _lgPct + '%;background:linear-gradient(90deg,#00e5ff,#3dd68c);transition:width .25s"></div>'
+        + '</div>'
+      + '</div>';
+  }
+
   panel.innerHTML = ''
     + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:' + (_popCollapsed ? '0' : '12px') + ';flex-wrap:wrap;gap:8px">'
       + '<div style="display:flex;align-items:center;gap:8px;cursor:pointer" onclick="window._toggleBolsoesPanel(\''+panelId+'\')" title="Recolher/Expandir">'
@@ -35463,7 +36582,8 @@ window._renderSolicitacoesPanel = function(panelId, q){
         + '<span style="background:#00e5ff;color:#000;border-radius:20px;font-size:11px;font-weight:900;padding:2px 9px">' + pendentes.length + '</span>'
         + '<span style="font-size:10px;color:rgba(255,255,255,.6);margin-left:4px">arraste para travar em outro bolsão</span>'
       + '</div>'
-      + '<div style="display:flex;align-items:center;gap:10px">'
+      + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
+        + baixarTodasSugBtn
         + marcarTodasBtn
         + '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:11px;font-weight:600;color:var(--muted);user-select:none" title="Imprimir automaticamente via spool ao receber nova solicitação">'
           + '<input type="checkbox" id="chk-auto-print-pecas" ' + (typeof _autoPrintPecasEnabled === 'function' && _autoPrintPecasEnabled() ? 'checked' : '') + ' onchange="toggleAutoPrintPecas(this.checked)" style="width:13px;height:13px;cursor:pointer;accent-color:#00e5ff">'
@@ -35471,7 +36591,8 @@ window._renderSolicitacoesPanel = function(panelId, q){
         + '</label>'
         + '<button onclick="event.stopPropagation();window._toggleBolsoesPanel(\''+panelId+'\')" id="btn-toggle-bolsoes-'+panelId+'" title="Recolher/Expandir" style="background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer;line-height:1;padding:2px 6px">' + (_popCollapsed ? '▶' : '▼') + '</button>'
       + '</div>'
-    + '</div>';
+    + '</div>'
+    + _loteGlobalBarHtml;
 
   // Wrapper recolhível para o grid
   var bodyWrapper = document.createElement('div');
@@ -35655,7 +36776,7 @@ if(!window._bolsoesTick){
 }
 
 // ── helper: popup modal bonito ────────────────────────────────────────────────
-window._labPopup = function(titulo, htmlMsg, tipo) {
+window._labPopup = function(titulo, htmlMsg, tipo, autoCloseMs) {
   var old = document.getElementById('lbpop');
   if (old) old.remove();
   var cores = {
@@ -35672,17 +36793,62 @@ window._labPopup = function(titulo, htmlMsg, tipo) {
   }
   var ov = document.createElement('div');
   ov.id = 'lbpop';
-  ov.style.cssText = 'position:fixed;inset:0;z-index:999999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.7);backdrop-filter:blur(5px);animation:lbfade .2s ease';
-  ov.innerHTML = '<div style="background:#1a1f2e;border:2px solid ' + c.borda + ';border-radius:18px;padding:32px 36px;max-width:440px;width:90%;text-align:center;box-shadow:0 8px 40px rgba(0,0,0,.6);animation:lbslide .25s ease">'
-    + '<div style="font-size:54px;margin-bottom:10px">' + c.icone + '</div>'
+  ov.style.cssText = 'position:fixed;inset:0;z-index:999999;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.7);backdrop-filter:blur(5px);animation:lbfade .2s ease';
+  ov.innerHTML = '<div style="background:#1a1f2e;border:2px solid ' + c.borda + ';border-radius:18px;padding:28px 32px;max-width:480px;width:92%;max-height:85vh;overflow-y:auto;text-align:center;box-shadow:0 8px 40px rgba(0,0,0,.6);animation:lbslide .25s ease">'
+    + '<div style="font-size:48px;margin-bottom:8px">' + c.icone + '</div>'
     + '<div style="font-size:19px;font-weight:800;color:' + c.borda + ';margin-bottom:10px">' + titulo + '</div>'
-    + '<div style="font-size:13px;color:#ccc;line-height:1.7;margin-bottom:24px">' + htmlMsg + '</div>'
-    + '<button onclick="document.getElementById(\"lbpop\").remove()" style="background:' + c.bg + ';border:1px solid ' + c.borda + ';border-radius:10px;color:' + c.borda + ';font-size:14px;font-weight:700;padding:10px 36px;cursor:pointer">OK</button>'
+    + '<div style="font-size:13px;color:#ccc;line-height:1.65;margin-bottom:22px">' + htmlMsg + '</div>'
+    + '<button type="button" onclick="var el=document.getElementById(\'lbpop\');if(el)el.remove();" style="background:' + c.bg + ';border:1px solid ' + c.borda + ';border-radius:10px;color:' + c.borda + ';font-size:14px;font-weight:700;padding:10px 36px;cursor:pointer">OK</button>'
     + '</div>';
   document.body.appendChild(ov);
   ov.addEventListener('click', function(e){ if(e.target === ov) ov.remove(); });
-  setTimeout(function(){ if(ov.parentNode) ov.remove(); }, 2000);
+  var dur = (autoCloseMs === undefined) ? 2000 : autoCloseMs;
+  if (typeof dur === 'number' && dur > 0) {
+    setTimeout(function(){ if(ov.parentNode) ov.remove(); }, dur);
+  }
 };
+
+// ── Helpers compartilhados para baixa no sistema do Pietro ───────────────────
+function _baixaEscHtml(s){
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function _baixaSanitizeCode(v){
+  return String(v == null ? '' : v)
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, '')
+    .toUpperCase()
+    .trim();
+}
+function _baixaNormalizarSetor(raw){
+  var s = String(raw || '').toUpperCase().trim();
+  if (s.includes('REMANU')) return 'REMANU';
+  if (s.includes('3D'))     return '3D';
+  return 'LAB';
+}
+function _baixaPietroCfg(){
+  return {
+    url: ['https://idpmr','jjalhnpsxpfug','ph.supabase.co'].join(''),
+    key: ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6','ImlkcG1yamphbGhucHN4cGZ1Z3BoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzc2NjU2N','jcsImV4cCI6MjA5MzI0MTY2N30.L4hV7YM9yjdOOW9zBl84L-1si2DU8nBI3J1WgmW02lY'].join('')
+  };
+}
+function _baixaRerenderPanels(){
+  if(document.getElementById('view-pecas')?.classList.contains('active')){
+    var qPecas = (document.getElementById('pecas-search')?.value || '').toUpperCase();
+    window._renderSolicitacoesPanel('pecas-solicitacoes-panel', qPecas);
+  }
+  if(document.getElementById('subview-pecas-a')?.style.display !== 'none'){
+    var qPecasA = (document.getElementById('pecas-a-search')?.value || '').toUpperCase();
+    window._renderSolicitacoesPanel('pecas-a-solicitacoes-panel', qPecasA);
+  }
+  if(document.getElementById('view-solicitacoes')?.classList.contains('active') && typeof renderSolicitacoesDoDia === 'function'){
+    renderSolicitacoesDoDia();
+  }
+}
 
 // ── 2.5 Atualiza a UI imediatamente após confirmar entrega, sem esperar o
 //        round-trip do Supabase Realtime (evita card "grudado" na tela) ──
@@ -35703,9 +36869,31 @@ window._refreshSolicitacoesPecasUI = function(id, patch){
 };
 
 // ── 3. entregarPecaComCodigo — Supabase + Supabase direto + popup resultado ──
-//      v2: 3 guardas (histórico / já processado / concorrência)
+//      v3: mutex global (nunca 2 RPCs simultâneas no Pietro) + 4 guardas
 window.entregarPecaComCodigo = async function(id, selb) {
-  // GUARDA 0 — Concorrência (duplo Enter / duplo clique)
+  // GUARDA 0A — Bloqueia entrega individual enquanto "Baixar Tudo" estiver em andamento
+  if(window._labBaixaLoteEstado){
+    window._labPopup(
+      'Baixa em lote em andamento',
+      'Aguarde concluir o <b>Baixar Tudo</b> do SELB <b>' + _baixaEscHtml(window._labBaixaLoteEstado.selb || '—') + '</b> antes de dar baixa em outra peça.',
+      'aviso',
+      2500
+    );
+    return;
+  }
+
+  // GUARDA 0B — Mutex global de RPC no Pietro (impede duas baixas simultâneas)
+  if(window._labPietroRpcEmAndamento){
+    window._labPopup(
+      'Baixa em andamento',
+      'Já existe uma baixa sendo processada no sistema do Pietro.<br><br>Aguarde ela finalizar e tente novamente.',
+      'aviso',
+      2500
+    );
+    return;
+  }
+
+  // GUARDA 0C — Concorrência por item (duplo Enter / duplo clique)
   if(window._labBipesEmAndamento.has(id)){
     console.log('[LabTech] Bipe já em andamento para', id);
     return;
@@ -35713,7 +36901,7 @@ window.entregarPecaComCodigo = async function(id, selb) {
   window._labBipesEmAndamento.add(id);
 
   var inputEl = document.getElementById('bipe-' + id);
-  var codigo  = inputEl ? inputEl.value.trim() : '';
+  var codigo  = _baixaSanitizeCode(inputEl ? inputEl.value : '');
 
   if (!codigo) {
     var ok = confirm('Nenhum codigo foi bipado para o SELB ' + selb + '.\nDeseja confirmar a entrega mesmo assim?\n\n(Sem codigo a baixa no estoque NAO sera feita)');
@@ -35729,12 +36917,15 @@ window.entregarPecaComCodigo = async function(id, selb) {
   // Lê o registro ANTES de qualquer escrita para aplicar guardas
   var recAtual = null;
   var _spRecTs = 0;
+  var _spRecLida = false;
   try{
-    const { data: _spRec } = await _supa.from('solicitacoes_pecas').select('raw, ts').eq('id', id).single();
+    const { data: _spRec, error: _spErr } = await _supa.from('solicitacoes_pecas').select('lida, raw, ts').eq('id', id).single();
+    if (_spErr) throw _spErr;
     _spRecTs = Number((_spRec && _spRec.ts) || 0);
+    _spRecLida = !!(_spRec && _spRec.lida === true);
     recAtual = (_spRec && _spRec.raw) || _solicitacoesPecas[id] || {};
   }catch(e){
-    window._labPopup('Erro ao ler solicitação', String(e.message||e), 'erro');
+    window._labPopup('Erro ao ler solicitação', _baixaEscHtml(String(e.message||e)), 'erro');
     window._labBipesEmAndamento.delete(id);
     return;
   }
@@ -35759,7 +36950,7 @@ window.entregarPecaComCodigo = async function(id, selb) {
       window._labPopup(
         'Já baixado',
         'Esta entrega <b>já teve baixa confirmada</b> no estoque do Pietro.<br><br>' +
-        'Código: <b style="color:#4ade80">' + ((sb.payload && sb.payload.p_code) || '—') + '</b>',
+        'Código: <b style="color:#4ade80">' + _baixaEscHtml((sb.payload && sb.payload.p_code) || '—') + '</b>',
         'aviso'
       );
     } else {
@@ -35767,11 +36958,35 @@ window.entregarPecaComCodigo = async function(id, selb) {
       window._labPopup(
         'Já tentado (com erro)',
         'Esta entrega já foi tentada e <b>falhou</b>. Para refazer, peça a um admin rodar no console:<br><br>' +
-        '<code style="font-size:11px;background:rgba(0,0,0,.3);padding:3px 8px;border-radius:5px">baixarNoSupabaseManual(\'' + id + '\')</code><br><br>' +
-        '<span style="color:#fca5a5;font-size:12px">Último erro: ' + errAnt + '</span>',
+        '<code style="font-size:11px;background:rgba(0,0,0,.3);padding:3px 8px;border-radius:5px">baixarNoSupabaseManual(\'' + _baixaEscHtml(id) + '\')</code><br><br>' +
+        '<span style="color:#fca5a5;font-size:12px">Último erro: ' + _baixaEscHtml(errAnt) + '</span>',
         'aviso'
       );
     }
+    window._labBipesEmAndamento.delete(id);
+    return;
+  }
+
+  // GUARDA 3 — Já entregue/removida (ex.: em outra aba)
+  if(_spRecLida || recAtual.lida === true || recAtual.cancelada || recAtual.removida){
+    window._refreshSolicitacoesPecasUI(id, Object.assign({}, recAtual, { lida: true }));
+    window._labPopup(
+      'Solicitação já concluída',
+      'Esta peça já foi entregue ou removida anteriormente.<br><br>Nenhuma nova baixa foi enviada ao sistema do Pietro.',
+      'aviso'
+    );
+    window._labBipesEmAndamento.delete(id);
+    return;
+  }
+
+  // Re-checa mutex global após o await do banco
+  if(window._labBaixaLoteEstado || window._labPietroRpcEmAndamento){
+    window._labPopup(
+      'Baixa em andamento',
+      'Outra baixa no sistema do Pietro iniciou enquanto esta solicitação era validada.<br><br>Aguarde concluir e tente novamente.',
+      'aviso',
+      2500
+    );
     window._labBipesEmAndamento.delete(id);
     return;
   }
@@ -35791,44 +37006,39 @@ window.entregarPecaComCodigo = async function(id, selb) {
     btns.forEach(function(b){ b.disabled = false; });
   }
 
+  var _adquiriuLockRpc = false;
   try {
     // Caso sem codigo: confirma entrega manual (marca como lida, sem Supabase)
     if (!codigo) {
-      await _supa.from('solicitacoes_pecas').update({ lida: true, raw: {...(_solicitacoesPecas[id]||{}), lida:true, entregueTs:Date.now(), codigoBipe:null} }).eq('id', id);
+      await _supa.from('solicitacoes_pecas').update({ lida: true, raw: {...(_solicitacoesPecas[id]||{}), ...recAtual, lida:true, entregueTs:Date.now(), codigoBipe:null} }).eq('id', id);
       window._refreshSolicitacoesPecasUI(id, { lida:true, entregueTs:Date.now(), codigoBipe:null });
       if (inputEl) {
         inputEl.style.borderColor = 'rgba(61,214,140,.8)';
         inputEl.value = 'entregue';
       }
       window._labPopup('Entrega Registrada',
-        'A entrega foi confirmada para o SELB <b>' + selb + '</b>.<br><br>' +
+        'A entrega foi confirmada para o SELB <b>' + _baixaEscHtml(selb) + '</b>.<br><br>' +
         '<span style="color:#fbbf24">Nenhum codigo foi bipado, portanto a baixa no estoque do Pietro NAO foi realizada.</span>',
         'aviso');
       return;
     }
 
-    function _setor(raw) {
-      var s = String(raw || '').toUpperCase().trim();
-      if (s.includes('REMANU')) return 'REMANU';
-      if (s.includes('3D'))     return '3D';
-      return 'LAB';
-    }
-
     var payload = {
-      p_code:  codigo.trim().toUpperCase(),
+      p_code:  codigo,
       p_qty:   Math.max(1, parseInt(recAtual.quantidade, 10) || 1),
       p_selb:  String(recAtual.selb || selb || '').trim().toUpperCase(),
-      p_setor: _setor(recAtual.setor)
+      p_setor: _baixaNormalizarSetor(recAtual.setor)
     };
 
     console.log('[LabTech] Chamando Supabase...', payload);
 
-    var SUPA_URL = ['https://idpmr','jjalhnpsxpfug','ph.supabase.co'].join('');
-    var SUPA_KEY = ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6','ImlkcG1yamphbGhucHN4cGZ1Z3BoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzc2NjU2N','jcsImV4cCI6MjA5MzI0MTY2N30.L4hV7YM9yjdOOW9zBl84L-1si2DU8nBI3J1WgmW02lY'].join('');
+    window._labPietroRpcEmAndamento = true;
+    _adquiriuLockRpc = true;
 
-    var res = await fetch(SUPA_URL + '/rest/v1/rpc/registrar_baixa_integracao', {
+    var cfg = _baixaPietroCfg();
+    var res = await fetch(cfg.url + '/rest/v1/rpc/registrar_baixa_integracao', {
       method:  'POST',
-      headers: { 'apikey': SUPA_KEY, 'Authorization': 'Bearer ' + SUPA_KEY, 'Content-Type': 'application/json' },
+      headers: { 'apikey': cfg.key, 'Authorization': 'Bearer ' + cfg.key, 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
 
@@ -35843,14 +37053,23 @@ window.entregarPecaComCodigo = async function(id, selb) {
       window._labPopup(
         'Erro no Estoque!',
         'A baixa <b>NAO</b> foi realizada no sistema do Pietro.<br><br>' +
-        '<span style="font-family:monospace;font-size:12px;background:rgba(0,0,0,.3);padding:4px 10px;border-radius:6px;display:inline-block;color:#fca5a5">' + errMsg + '</span>',
+        '<span style="font-family:monospace;font-size:12px;background:rgba(0,0,0,.3);padding:4px 10px;border-radius:6px;display:inline-block;color:#fca5a5">' + _baixaEscHtml(errMsg) + '</span>',
         'erro'
       );
     } else {
       // SUCESSO — agora sim marca como lida e salva o codigo bipado
       console.log('[LabTech] Supabase OK:', data);
-      try { await _supa.from('solicitacoes_pecas').update({ lida: true, raw: {...(_solicitacoesPecas[id]||{}), lida:true, entregueTs:Date.now(), codigoBipe:codigo, _supabaseBaixa:{ok:true,ts:Date.now(),payload,resposta:data||null}} }).eq('id', id); } catch(_){}
-      window._refreshSolicitacoesPecasUI(id, { lida:true, entregueTs:Date.now(), codigoBipe:codigo, _supabaseBaixa:{ok:true,ts:Date.now(),payload,resposta:data||null} });
+      var nowTs = Date.now();
+      var baixaObj = { ok: true, ts: nowTs, payload: payload, resposta: data || null };
+      var rawFinal = Object.assign({}, _solicitacoesPecas[id] || {}, recAtual || {}, { lida: true, entregueTs: nowTs, codigoBipe: codigo, _supabaseBaixa: baixaObj });
+      try {
+        var upRes = await _supa.from('solicitacoes_pecas').update({ lida: true, raw: rawFinal }).eq('id', id);
+        if (upRes && upRes.error) {
+          console.warn('[LabTech] Retry update solicitacoes_pecas após erro:', upRes.error);
+          await _supa.from('solicitacoes_pecas').update({ lida: true, raw: rawFinal }).eq('id', id);
+        }
+      } catch(_){}
+      window._refreshSolicitacoesPecasUI(id, { lida: true, entregueTs: nowTs, codigoBipe: codigo, _supabaseBaixa: baixaObj });
       if (inputEl) {
         inputEl.style.borderColor = 'rgba(61,214,140,.8)';
         inputEl.value = codigo;
@@ -35875,8 +37094,8 @@ window.entregarPecaComCodigo = async function(id, selb) {
       } catch(_){}
       window._labPopup(
         'Baixa Realizada!',
-        'Codigo <b style="color:#4ade80">' + codigo + '</b> baixado com sucesso no estoque do Pietro.<br><br>' +
-        'SELB: <b>' + (recAtual.selb || selb) + '</b> &nbsp;|&nbsp; Peca: <b>' + (recAtual.peca || 'ignorado') + '</b> &nbsp;|&nbsp; Qtd: <b>' + payload.p_qty + '</b>',
+        'Codigo <b style="color:#4ade80">' + _baixaEscHtml(codigo) + '</b> baixado com sucesso no estoque do Pietro.<br><br>' +
+        'SELB: <b>' + _baixaEscHtml(recAtual.selb || selb) + '</b> &nbsp;|&nbsp; Peca: <b>' + _baixaEscHtml(recAtual.peca || 'ignorado') + '</b> &nbsp;|&nbsp; Qtd: <b>' + payload.p_qty + '</b>',
         'ok'
       );
     }
@@ -35888,13 +37107,1092 @@ window.entregarPecaComCodigo = async function(id, selb) {
     window._labPopup(
       'Erro de Conexao',
       'Nao foi possivel conectar ao sistema do Pietro.<br><br>' +
-      '<span style="font-size:12px;color:#fca5a5">' + String(e.message || e) + '</span><br><br>' +
+      '<span style="font-size:12px;color:#fca5a5">' + _baixaEscHtml(String(e.message || e)) + '</span><br><br>' +
       '<span style="font-size:11px;color:var(--muted)">Bipe novamente para tentar de novo.</span>',
       'erro'
     );
   } finally {
+    if (_adquiriuLockRpc) window._labPietroRpcEmAndamento = false;
     window._labBipesEmAndamento.delete(id);
   }
+};
+
+// ── 3.5 baixarTudoCardPecas — Baixa sequencial (1 peça por vez) de todo o card ──
+//      • Usa código preenchido no campo Bipe ou, se vazio, a sugestão ★ (90 dias)
+//      • Pula peças sem código e sem sugestão (mantém pendentes no card)
+//      • NUNCA envia duas RPCs ao mesmo tempo (mutex global + fila estritamente sequencial)
+//      • Em caso de erro no Pietro em alguma peça, mantém só ela pendente e segue para as próximas
+window.baixarTudoCardPecas = async function(groupKey, btnEl) {
+  if (!currentUser || !currentUser.isAdmin) return;
+
+  if (!window._db || typeof _supa === 'undefined') {
+    window._labPopup('Supabase desconectado', 'Recarregue a página e tente novamente.', 'erro');
+    return;
+  }
+
+  // TRAVA GLOBAL — impede 2 cliques, 2 cards ao mesmo tempo ou conflito com bipe individual
+  if (
+    window._labBaixaLoteConfirmando ||
+    window._labBaixaLoteEstado ||
+    window._labPietroRpcEmAndamento ||
+    (window._labBipesEmAndamento && window._labBipesEmAndamento.size > 0)
+  ) {
+    window._labPopup(
+      'Baixa em andamento',
+      'Já existe uma baixa sendo processada no sistema do Pietro.<br><br>Aguarde ela terminar antes de iniciar outra.',
+      'aviso',
+      2500
+    );
+    return;
+  }
+
+  // 1. Coleta todas as solicitações pendentes (não-triagem) deste card em ordem cronológica
+  var todas = Object.entries(_solicitacoesPecas || {});
+  var vistos = new Set();
+  var itensCard = todas
+    .filter(function(e){
+      var id = e[0], p = e[1];
+      if (!p || p.lida || p.cancelada || p.removida) return false;
+      if (typeof window._isSolicitacaoTriagem === 'function' && window._isSolicitacaoTriagem(p)) return false;
+      var k = (p.selb || 'SN') + '_' + (p.uid || '');
+      if (k !== groupKey) return false;
+      if (vistos.has(id)) return false;
+      vistos.add(id);
+      return true;
+    })
+    .sort(function(a, b){ return (a[1].ts || 0) - (b[1].ts || 0); });
+
+  if (!itensCard.length) {
+    _baixaRerenderPanels();
+    return;
+  }
+
+  var cardEl = (btnEl && btnEl.closest) ? btnEl.closest('.bolsao-card') : null;
+  var selbCard = String((itensCard[0][1] && itensCard[0][1].selb) || '—').trim();
+
+  function _findItemDom(solId){
+    if (!cardEl) return null;
+    var safe = String(solId).replace(/'/g, '');
+    var nodes = cardEl.querySelectorAll('.bolsao-item[data-sol-id]');
+    for (var n = 0; n < nodes.length; n++) {
+      if (nodes[n].getAttribute('data-sol-id') === safe) return nodes[n];
+    }
+    return null;
+  }
+
+  // 2. Snapshot dos códigos ANTES de qualquer escrita/re-render (nunca lê DOM no meio do loop)
+  var plano = [];
+  var semCodigo = [];
+  var ignoradasPre = [];
+
+  for (var idx = 0; idx < itensCard.length; idx++) {
+    var id = itensCard[idx][0];
+    var p  = itensCard[idx][1];
+    var qtd = Math.max(1, parseInt(p.quantidade, 10) || 1);
+    var pecaNome = p.peca || '—';
+
+    if (p._supabaseBaixa) {
+      ignoradasPre.push({
+        id: id, peca: pecaNome, qtd: qtd,
+        motivo: p._supabaseBaixa.ok ? 'Já baixada anteriormente' : 'Já tentada anteriormente com erro'
+      });
+      continue;
+    }
+
+    var refTsPre = Number(p.entregueTs || p.ts || 0);
+    if (refTsPre && refTsPre < (window._labBootTs - _LAB_HIST_MS)) {
+      ignoradasPre.push({
+        id: id, peca: pecaNome, qtd: qtd,
+        motivo: 'Solicitação histórica (> 10 dias)'
+      });
+      continue;
+    }
+
+    var itemDom = _findItemDom(id);
+    var inputEl = itemDom ? itemDom.querySelector('input[id^="bipe-"]') : document.getElementById('bipe-' + id);
+    var codDigitado = _baixaSanitizeCode(inputEl ? inputEl.value : '');
+    var codigoFinal = '';
+    var origem = '';
+
+    if (codDigitado.length >= 2) {
+      codigoFinal = codDigitado;
+      origem = 'bipado';
+    } else {
+      // Campo vazio → usa a sugestão ★ exibida no card (ou consulta direta no índice 90 dias)
+      var codSugDom = '';
+      if (itemDom) {
+        var codValEl = itemDom.querySelector('.cod-sugerido-wrap .cod-val');
+        if (codValEl) codSugDom = _baixaSanitizeCode(codValEl.getAttribute('data-cod') || codValEl.textContent || '');
+      }
+      if (codSugDom.length >= 2) {
+        codigoFinal = codSugDom;
+        origem = 'sugestao';
+      } else if (typeof window._codigoMaisUsadoUltimos90 === 'function') {
+        var equip = p.equipamento || (p.selb && typeof getEquipName === 'function' ? getEquipName(p.selb) : '') || '';
+        var sug = window._codigoMaisUsadoUltimos90(equip, p.peca, p.obs);
+        var codSugIdx = _baixaSanitizeCode(sug && sug.codigo ? sug.codigo : '');
+        if (codSugIdx.length >= 2) {
+          codigoFinal = codSugIdx;
+          origem = 'sugestao';
+        }
+      }
+    }
+
+    if (!codigoFinal) {
+      semCodigo.push({ id: id, peca: pecaNome, qtd: qtd, obs: p.obs || '' });
+    } else {
+      plano.push({
+        id: id,
+        selb: String(p.selb || selbCard || '').trim(),
+        peca: pecaNome,
+        qtd: qtd,
+        obs: p.obs || '',
+        setor: p.setor || '',
+        codigo: codigoFinal,
+        origem: origem
+      });
+    }
+  }
+
+  if (!plano.length) {
+    var msgVazio = 'Nenhuma peça deste card possui código bipado nem sugestão ★ (90 dias) disponível para baixa automática.';
+    if (semCodigo.length) {
+      msgVazio += '<br><br><b>Peças sem código:</b><br>' + semCodigo.map(function(x){
+        return '• ' + _baixaEscHtml(x.peca) + (x.qtd > 1 ? ' (x' + x.qtd + ')' : '');
+      }).join('<br>');
+    }
+    if (ignoradasPre.length) {
+      msgVazio += '<br><br><b>Ignoradas:</b><br>' + ignoradasPre.map(function(x){
+        return '• ' + _baixaEscHtml(x.peca) + ' — ' + _baixaEscHtml(x.motivo);
+      }).join('<br>');
+    }
+    window._labPopup('Nenhuma peça para baixar', msgVazio, 'aviso', 0);
+    return;
+  }
+
+  // 3. Alerta simples de confirmação listando todas as peças e códigos
+  var linhas = [
+    'BAIXAR TUDO — SELB ' + selbCard + ' (' + plano.length + (plano.length === 1 ? ' peça' : ' peças') + ')',
+    '',
+    'As peças abaixo serão baixadas UMA POR VEZ no sistema do Pietro:',
+    ''
+  ];
+  plano.forEach(function(it, i){
+    var qtdTxt = it.qtd > 1 ? ' (x' + it.qtd + ')' : '';
+    var obsTxt = it.obs ? ' [' + String(it.obs).trim() + ']' : '';
+    var tag = it.origem === 'bipado' ? '[campo]' : '[★]';
+    linhas.push((i + 1) + '. ' + it.peca + qtdTxt + obsTxt + '  →  ' + it.codigo + ' ' + tag);
+  });
+  if (semCodigo.length) {
+    linhas.push('');
+    linhas.push('⚠ Puladas (sem código/sugestão — ficarão pendentes):');
+    semCodigo.forEach(function(it){
+      linhas.push('• ' + it.peca + (it.qtd > 1 ? ' (x' + it.qtd + ')' : ''));
+    });
+  }
+  if (ignoradasPre.length) {
+    linhas.push('');
+    linhas.push('ℹ Ignoradas:');
+    ignoradasPre.forEach(function(it){
+      linhas.push('• ' + it.peca + ' (' + it.motivo + ')');
+    });
+  }
+  linhas.push('');
+  linhas.push('Confirmar baixa sequencial no estoque do Pietro?');
+
+  var confirmado = false;
+  window._labBaixaLoteConfirmando = true;
+  try {
+    confirmado = confirm(linhas.join('\n'));
+  } finally {
+    window._labBaixaLoteConfirmando = false;
+  }
+  if (!confirmado) return;
+
+  // Re-checa travas sincronamente após confirmação
+  if (
+    window._labBaixaLoteEstado ||
+    window._labPietroRpcEmAndamento ||
+    (window._labBipesEmAndamento && window._labBipesEmAndamento.size > 0)
+  ) {
+    window._labPopup('Baixa em andamento', 'Outra baixa iniciou neste instante. Aguarde concluir.', 'aviso', 2500);
+    return;
+  }
+
+  // 4. Ativa o estado global de lote ANTES de qualquer await (impede qualquer execução paralela)
+  var batchIds = new Set();
+  plano.forEach(function(it){
+    batchIds.add(it.id);
+    window._labBipesEmAndamento.add(it.id);
+  });
+  window._labBaixaLoteEstado = {
+    groupKey: groupKey,
+    selb: selbCard,
+    atual: 0,
+    total: plano.length,
+    itemAtualId: null,
+    pecaAtual: '',
+    ids: batchIds,
+    startedAt: Date.now()
+  };
+
+  _baixaRerenderPanels();
+
+  var sucessos = [];
+  var falhas = [];
+  var ignoradas = ignoradasPre.slice();
+  var cfg = _baixaPietroCfg();
+
+  function _pausaSegura(ms){
+    return new Promise(function(resolve){ setTimeout(resolve, ms); });
+  }
+
+  try {
+    // 5. Loop ESTRITAMENTE SEQUENCIAL — 1 chamada por vez, aguardando resposta + gravação no LabTech
+    for (var i = 0; i < plano.length; i++) {
+      var item = plano[i];
+      window._labBaixaLoteEstado.atual = i + 1;
+      window._labBaixaLoteEstado.itemAtualId = item.id;
+      window._labBaixaLoteEstado.pecaAtual = item.peca;
+      _baixaRerenderPanels();
+
+      // 5.1 Revalida estado real no Supabase do LabTech antes de acionar o Pietro
+      var recAtual = null;
+      var spRecTs = 0;
+      var spRecLida = false;
+      try {
+        var spRes = await _supa.from('solicitacoes_pecas').select('lida, raw, ts').eq('id', item.id).single();
+        if (spRes.error || !spRes.data) {
+          throw (spRes.error || new Error('Registro não encontrado no banco.'));
+        }
+        spRecTs = Number(spRes.data.ts || 0);
+        spRecLida = spRes.data.lida === true;
+        recAtual = (spRes.data.raw && typeof spRes.data.raw === 'object') ? spRes.data.raw : (_solicitacoesPecas[item.id] || {});
+      } catch (eRead) {
+        falhas.push({
+          peca: item.peca, qtd: item.qtd, codigo: item.codigo,
+          motivo: 'Falha ao ler solicitação no LabTech: ' + String((eRead && eRead.message) || eRead)
+        });
+        if (i < plano.length - 1) await _pausaSegura(250);
+        continue;
+      }
+
+      // Guarda 1: já processada no Pietro
+      if (recAtual._supabaseBaixa) {
+        ignoradas.push({
+          peca: item.peca, qtd: item.qtd, codigo: item.codigo,
+          motivo: recAtual._supabaseBaixa.ok ? 'Já baixada anteriormente no Pietro' : 'Já tentada anteriormente com erro'
+        });
+        if (i < plano.length - 1) await _pausaSegura(150);
+        continue;
+      }
+
+      // Guarda 2: já entregue ou removida (ex.: por outro operador/aba)
+      if (spRecLida || recAtual.lida === true || recAtual.cancelada || recAtual.removida) {
+        if (_solicitacoesPecas[item.id]) _solicitacoesPecas[item.id].lida = true;
+        ignoradas.push({
+          peca: item.peca, qtd: item.qtd, codigo: item.codigo,
+          motivo: 'Já entregue ou removida em outra sessão'
+        });
+        if (i < plano.length - 1) await _pausaSegura(150);
+        continue;
+      }
+
+      // Guarda 3: histórica (> 10 dias)
+      var refTs = Number(recAtual.entregueTs || recAtual.ts || spRecTs || 0);
+      if (refTs && refTs < (window._labBootTs - _LAB_HIST_MS)) {
+        ignoradas.push({
+          peca: item.peca, qtd: item.qtd, codigo: item.codigo,
+          motivo: 'Solicitação histórica (> 10 dias)'
+        });
+        if (i < plano.length - 1) await _pausaSegura(150);
+        continue;
+      }
+
+      var payload = {
+        p_code:  item.codigo,
+        p_qty:   Math.max(1, parseInt(recAtual.quantidade, 10) || item.qtd || 1),
+        p_selb:  String(recAtual.selb || item.selb || selbCard || '').trim().toUpperCase(),
+        p_setor: _baixaNormalizarSetor(recAtual.setor || item.setor)
+      };
+
+      console.log('[LabTech][BaixarTudo ' + (i + 1) + '/' + plano.length + '] Chamando Pietro...', payload);
+
+      // 5.2 Chama RPC do Pietro sob lock exclusivo (1 chamada por vez garantida)
+      var _lockRpcLote = false;
+      try {
+        window._labPietroRpcEmAndamento = true;
+        _lockRpcLote = true;
+
+        var res = await fetch(cfg.url + '/rest/v1/rpc/registrar_baixa_integracao', {
+          method:  'POST',
+          headers: { 'apikey': cfg.key, 'Authorization': 'Bearer ' + cfg.key, 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+
+        var data = null;
+        try { data = await res.json(); } catch(_) {}
+
+        if (!res.ok || (data && data.success === false)) {
+          // ERRO / SEM SALDO — NÃO marca como lida; mantém peça pendente no card e segue para a próxima
+          var errMsg = (data && (data.message || data.error || data.hint)) || ('HTTP ' + res.status);
+          console.error('[LabTech][BaixarTudo] Erro na peça ' + item.peca + ':', errMsg, data);
+          falhas.push({
+            peca: item.peca, qtd: payload.p_qty, codigo: item.codigo,
+            motivo: String(errMsg)
+          });
+        } else {
+          // SUCESSO — marca como lida e grava _supabaseBaixa no LabTech antes de ir para a próxima
+          console.log('[LabTech][BaixarTudo] OK peça ' + item.peca + ':', data);
+          var nowTs = Date.now();
+          var baixaObj = { ok: true, ts: nowTs, payload: payload, resposta: data || null, lote: true };
+          var rawFinal = Object.assign({}, _solicitacoesPecas[item.id] || {}, recAtual || {}, {
+            lida: true,
+            entregueTs: nowTs,
+            codigoBipe: item.codigo,
+            _supabaseBaixa: baixaObj
+          });
+
+          var avisoDb = false;
+          try {
+            var up1 = await _supa.from('solicitacoes_pecas').update({ lida: true, raw: rawFinal }).eq('id', item.id);
+            if (up1 && up1.error) {
+              console.warn('[LabTech][BaixarTudo] Retry update LabTech:', up1.error);
+              await _pausaSegura(300);
+              var up2 = await _supa.from('solicitacoes_pecas').update({ lida: true, raw: rawFinal }).eq('id', item.id);
+              if (up2 && up2.error) avisoDb = true;
+            }
+          } catch (eDb) {
+            console.warn('[LabTech][BaixarTudo] Erro ao atualizar LabTech:', eDb);
+            avisoDb = true;
+          }
+
+          window._refreshSolicitacoesPecasUI(item.id, {
+            lida: true,
+            entregueTs: nowTs,
+            codigoBipe: item.codigo,
+            _supabaseBaixa: baixaObj
+          });
+
+          sucessos.push({
+            peca: item.peca,
+            qtd: payload.p_qty,
+            codigo: item.codigo,
+            avisoDb: avisoDb
+          });
+        }
+      } catch (eNet) {
+        console.error('[LabTech][BaixarTudo] Falha de conexão na peça ' + item.peca + ':', eNet);
+        falhas.push({
+          peca: item.peca, qtd: payload.p_qty, codigo: item.codigo,
+          motivo: 'Erro de conexão: ' + String((eNet && eNet.message) || eNet)
+        });
+      } finally {
+        if (_lockRpcLote) window._labPietroRpcEmAndamento = false;
+      }
+
+      // Pequena pausa entre uma baixa e a próxima para o banco do Pietro e o Realtime estabilizarem
+      if (i < plano.length - 1) {
+        await _pausaSegura(250);
+      }
+    }
+  } finally {
+    window._labPietroRpcEmAndamento = false;
+    batchIds.forEach(function(bid){ window._labBipesEmAndamento.delete(bid); });
+    window._labBaixaLoteEstado = null;
+    _baixaRerenderPanels();
+    if (typeof atualizarNotifPecasAdmin === 'function') atualizarNotifPecasAdmin();
+    if (typeof atualizarBadgeTopbarPecas === 'function') atualizarBadgeTopbarPecas();
+  }
+
+  // 6. Resumo final claro
+  var temAvisoDb = sucessos.some(function(x){ return x.avisoDb; });
+  var tudoOk = (falhas.length === 0 && semCodigo.length === 0 && ignoradas.length === 0 && !temAvisoDb && sucessos.length > 0);
+  var tipo = tudoOk ? 'ok' : (sucessos.length > 0 ? 'aviso' : 'erro');
+  var titulo = tudoOk
+    ? 'Baixa em Lote Concluída!'
+    : (sucessos.length > 0 ? 'Baixa Parcial — Confira o Resumo' : 'Nenhuma Baixa Realizada');
+
+  var blocos = [];
+  blocos.push('<div style="margin-bottom:10px">SELB: <b style="color:#ff8533">' + _baixaEscHtml(selbCard) + '</b></div>');
+
+  if (sucessos.length) {
+    blocos.push(
+      '<div style="text-align:left;background:rgba(74,222,128,.08);border:1px solid rgba(74,222,128,.3);border-radius:10px;padding:10px 12px;margin-bottom:10px">'
+      + '<div style="font-weight:800;color:#4ade80;margin-bottom:5px">✅ Baixadas no Pietro (' + sucessos.length + ')</div>'
+      + sucessos.map(function(s){
+          return '<div style="font-size:12px;color:#e2e8f0;margin-top:3px">• <b>' + _baixaEscHtml(s.peca) + '</b>'
+            + (s.qtd > 1 ? ' <span style="color:#fbbf24">x' + s.qtd + '</span>' : '')
+            + ' — <code style="color:#4ade80;font-size:11.5px">' + _baixaEscHtml(s.codigo) + '</code>'
+            + (s.avisoDb ? ' <span style="color:#fbbf24;font-size:11px">(⚠ baixou no Pietro, mas falhou ao salvar status no LabTech)</span>' : '')
+            + '</div>';
+        }).join('')
+      + '</div>'
+    );
+  }
+
+  if (falhas.length) {
+    blocos.push(
+      '<div style="text-align:left;background:rgba(248,113,113,.09);border:1px solid rgba(248,113,113,.35);border-radius:10px;padding:10px 12px;margin-bottom:10px">'
+      + '<div style="font-weight:800;color:#f87171;margin-bottom:5px">❌ Com erro — mantidas pendentes (' + falhas.length + ')</div>'
+      + falhas.map(function(f){
+          return '<div style="font-size:12px;color:#fecaca;margin-top:4px">• <b>' + _baixaEscHtml(f.peca) + '</b>'
+            + (f.qtd > 1 ? ' x' + f.qtd : '')
+            + ' (<code style="font-size:11px">' + _baixaEscHtml(f.codigo) + '</code>)<br>'
+            + '<span style="color:#fca5a5;font-size:11px;margin-left:10px">' + _baixaEscHtml(f.motivo) + '</span></div>';
+        }).join('')
+      + '</div>'
+    );
+  }
+
+  if (semCodigo.length) {
+    blocos.push(
+      '<div style="text-align:left;background:rgba(245,166,35,.08);border:1px solid rgba(245,166,35,.32);border-radius:10px;padding:10px 12px;margin-bottom:10px">'
+      + '<div style="font-weight:800;color:#fbbf24;margin-bottom:5px">⚠️ Puladas sem código — mantidas pendentes (' + semCodigo.length + ')</div>'
+      + semCodigo.map(function(s){
+          return '<div style="font-size:12px;color:#fde68a;margin-top:3px">• <b>' + _baixaEscHtml(s.peca) + '</b>' + (s.qtd > 1 ? ' x' + s.qtd : '') + '</div>';
+        }).join('')
+      + '</div>'
+    );
+  }
+
+  if (ignoradas.length) {
+    blocos.push(
+      '<div style="text-align:left;background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.28);border-radius:10px;padding:10px 12px">'
+      + '<div style="font-weight:800;color:#cbd5e1;margin-bottom:5px">ℹ️ Ignoradas (' + ignoradas.length + ')</div>'
+      + ignoradas.map(function(g){
+          return '<div style="font-size:12px;color:#cbd5e1;margin-top:3px">• <b>' + _baixaEscHtml(g.peca) + '</b> — ' + _baixaEscHtml(g.motivo) + '</div>';
+        }).join('')
+      + '</div>'
+    );
+  }
+
+  // Se tudo deu 100% certo fecha sozinho em 4.5s; se houve erro/pulada/ignorada fica aberto até clicar OK
+  window._labPopup(titulo, blocos.join(''), tipo, tudoOk ? 4500 : 0);
+};
+
+// ── 3.6 baixarTodasPecasSugeridas — Baixa em lote de TODAS as peças pendentes com códigos sugeridos ──
+//      • Para cada peça elegível (1 por vez, estritamente sequencial):
+//        1) Tenta o 1º código sugerido mais usado nos últimos 90 dias
+//        2) Se falhar no Pietro (ex.: sem saldo / não encontrado) e houver 2º código mais usado, tenta o 2º
+//        3) Se não houver 2º código sugerido (ou se ambos falharem), mantém a peça pendente intacta
+//      • Peças sem código sugerido são ignoradas e mantidas pendentes
+function _baixaExtrairSugestoesTop2(p){
+  if (!p || typeof window._codigoMaisUsadoUltimos90 !== 'function') return null;
+  var equip = p.equipamento || (p.selb && typeof getEquipName === 'function' ? getEquipName(p.selb) : '') || '';
+  var sug = window._codigoMaisUsadoUltimos90(equip, p.peca, p.obs);
+  if (!sug) return null;
+
+  var listaRaw = (Array.isArray(sug.codigos) && sug.codigos.length)
+    ? sug.codigos
+    : (sug.codigo ? [{ codigo: sug.codigo, ocorrencias: sug.ocorrencias || 0 }] : []);
+
+  var validos = [];
+  var vistos = new Set();
+  for (var i = 0; i < listaRaw.length; i++) {
+    var cObj = listaRaw[i];
+    var cod = _baixaSanitizeCode(cObj && cObj.codigo);
+    if (cod.length < 2 || vistos.has(cod)) continue;
+    vistos.add(cod);
+    validos.push({ codigo: cod, ocorrencias: Number(cObj && cObj.ocorrencias) || 0 });
+    if (validos.length >= 2) break;
+  }
+  if (!validos.length) return null;
+  return {
+    cod1: validos[0].codigo,
+    ocorr1: validos[0].ocorrencias,
+    cod2: validos[1] ? validos[1].codigo : '',
+    ocorr2: validos[1] ? validos[1].ocorrencias : 0
+  };
+}
+
+async function _baixaChamarPietroRpc(cfg, payload){
+  var lockOk = false;
+  try {
+    window._labPietroRpcEmAndamento = true;
+    lockOk = true;
+    var res = await fetch(cfg.url + '/rest/v1/rpc/registrar_baixa_integracao', {
+      method:  'POST',
+      headers: { 'apikey': cfg.key, 'Authorization': 'Bearer ' + cfg.key, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    var data = null;
+    try { data = await res.json(); } catch(_) {}
+    if (!res.ok || (data && data.success === false)) {
+      var errMsg = (data && (data.message || data.error || data.hint)) || ('HTTP ' + res.status);
+      return { ok: false, netError: false, errMsg: String(errMsg), data: data };
+    }
+    return { ok: true, netError: false, errMsg: '', data: data };
+  } catch (eNet) {
+    return { ok: false, netError: true, errMsg: 'Erro de conexão: ' + String((eNet && eNet.message) || eNet), data: null };
+  } finally {
+    if (lockOk) window._labPietroRpcEmAndamento = false;
+  }
+}
+
+function _baixaAbrirModalConfirmarSugeridas(opts){
+  return new Promise(function(resolve){
+    var old = document.getElementById('modal-baixa-sugeridas-confirm');
+    if (old) old.remove();
+
+    var todosCandidatos = opts.candidatos || [];
+    var normais = todosCandidatos.filter(function(x){ return !x.isManualBolsao; });
+    var travados = todosCandidatos.filter(function(x){ return x.isManualBolsao; });
+    var semSug = opts.semSugestao || [];
+    var ignPre = opts.ignoradasPre || [];
+    // Se TODOS os candidatos estiverem nos bolsões manuais, já inicia marcado para não ficar vazio
+    var incluirManuais = (normais.length === 0 && travados.length > 0);
+
+    var ov = document.createElement('div');
+    ov.id = 'modal-baixa-sugeridas-confirm';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:999998;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.74);backdrop-filter:blur(5px)';
+
+    var box = document.createElement('div');
+    box.style.cssText = 'background:#141926;border:1.5px solid rgba(0,229,255,.5);border-radius:16px;width:min(760px,100%);max-height:88vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.7)';
+    ov.appendChild(box);
+
+    function fechar(val){
+      document.removeEventListener('keydown', onEsc);
+      if (ov.parentNode) ov.remove();
+      resolve(val);
+    }
+    function onEsc(e){ if (e.key === 'Escape') fechar(null); }
+    document.addEventListener('keydown', onEsc);
+    ov.addEventListener('click', function(e){ if (e.target === ov) fechar(null); });
+
+    function renderModal(){
+      var ativos = incluirManuais ? todosCandidatos : normais;
+      var selbsUnicos = new Set(ativos.map(function(x){ return x.selb; })).size;
+      var comSegundo = ativos.filter(function(x){ return !!x.cod2; }).length;
+      var soPrimeiro = ativos.length - comSegundo;
+
+      var listaHtml = ativos.length
+        ? ativos.map(function(it, idx){
+            var qtdTxt = it.qtd > 1 ? ' <span style="color:#fbbf24;font-weight:800">x' + it.qtd + '</span>' : '';
+            var obsTxt = it.obs ? ' <span style="color:#ff8533;font-style:italic">(' + _baixaEscHtml(String(it.obs).trim()) + ')</span>' : '';
+            var manualTag = it.isManualBolsao
+              ? ' <span style="background:rgba(0,229,255,.12);border:1px solid rgba(0,229,255,.35);color:#7dd3fc;border-radius:5px;font-size:9.5px;font-weight:700;padding:1px 5px">' + _baixaEscHtml(it.bolsaoLabel || 'Manual') + '</span>'
+              : '';
+            var cod2Html = it.cod2
+              ? '<span style="color:#7dd3fc;font-family:var(--mono);font-size:11px">2º: <b>' + _baixaEscHtml(it.cod2) + '</b>' + (it.ocorr2 ? ' (' + it.ocorr2 + 'x)' : '') + '</span>'
+              : '<span style="color:#64748b;font-size:10.5px">sem 2º (mantém se falhar)</span>';
+            return '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border-bottom:1px solid rgba(255,255,255,.06);font-size:12px;flex-wrap:wrap">'
+              + '<div style="display:flex;align-items:center;gap:8px;min-width:200px;flex:1">'
+                + '<span style="color:#64748b;font-family:var(--mono);font-size:10.5px;min-width:22px">' + (idx + 1) + '.</span>'
+                + '<span style="font-family:var(--mono);font-weight:800;color:#ff8533">' + _baixaEscHtml(it.selb) + '</span>'
+                + '<span style="color:#e2e8f0;font-weight:600">' + _baixaEscHtml(it.peca) + qtdTxt + obsTxt + manualTag + '</span>'
+              + '</div>'
+              + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
+                + '<span style="color:#00e5ff;font-family:var(--mono);font-size:11.5px">★ 1º: <b>' + _baixaEscHtml(it.cod1) + '</b>' + (it.ocorr1 ? ' (' + it.ocorr1 + 'x)' : '') + '</span>'
+                + '<span style="color:#475569">→</span>'
+                + cod2Html
+              + '</div>'
+            + '</div>';
+          }).join('')
+        : '<div style="padding:26px;text-align:center;color:#94a3b8;font-size:12.5px">Nenhuma peça selecionada para baixar.</div>';
+
+      var manualChkHtml = travados.length
+        ? '<label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:11.5px;color:#cbd5e1;background:rgba(0,229,255,.07);border:1px solid rgba(0,229,255,.28);border-radius:8px;padding:6px 10px;margin-top:8px;user-select:none">'
+            + '<input type="checkbox" id="chk-baixa-sug-manuais"' + (incluirManuais ? ' checked' : '') + ' style="width:14px;height:14px;cursor:pointer;accent-color:#00e5ff">'
+            + '<span>Incluir cards travados em <b>Aguardando saldo estoque / Pedido feito</b> (' + travados.length + ' peça' + (travados.length !== 1 ? 's' : '') + ')</span>'
+          + '</label>'
+        : '';
+
+      box.innerHTML = ''
+        + '<div style="padding:16px 20px;border-bottom:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(0,229,255,.06)">'
+          + '<div>'
+            + '<div style="font-size:16px;font-weight:800;color:#00e5ff">⚡ Baixar Todas as Peças com Códigos Sugeridos</div>'
+            + '<div style="font-size:11.5px;color:#94a3b8;margin-top:3px">Execução sequencial (1 por vez no Pietro): tenta o <b style="color:#00e5ff">1º mais usado</b> → se não der, tenta o <b style="color:#7dd3fc">2º mais usado</b> → sem 2º ou falhando ambos, <b style="color:#fbbf24">mantém pendente</b>.</div>'
+          + '</div>'
+          + '<button type="button" id="btn-baixa-sug-x" style="background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);color:#94a3b8;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:15px">✕</button>'
+        + '</div>'
+        + '<div style="padding:12px 20px;border-bottom:1px solid rgba(255,255,255,.07);background:rgba(255,255,255,.02)">'
+          + '<div style="display:flex;gap:8px;flex-wrap:wrap;font-size:11.5px;font-weight:700">'
+            + '<span style="background:rgba(0,229,255,.12);border:1px solid rgba(0,229,255,.35);color:#00e5ff;border-radius:8px;padding:4px 10px">⚡ ' + ativos.length + ' peça' + (ativos.length !== 1 ? 's' : '') + ' (' + selbsUnicos + ' SELB' + (selbsUnicos !== 1 ? 's' : '') + ')</span>'
+            + '<span style="background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.35);color:#7dd3fc;border-radius:8px;padding:4px 10px">🔁 ' + comSegundo + ' com 2º código</span>'
+            + '<span style="background:rgba(148,163,184,.1);border:1px solid rgba(148,163,184,.28);color:#cbd5e1;border-radius:8px;padding:4px 10px">★ ' + soPrimeiro + ' só 1º código</span>'
+            + (semSug.length ? '<span style="background:rgba(245,166,35,.12);border:1px solid rgba(245,166,35,.35);color:#fbbf24;border-radius:8px;padding:4px 10px">⏸ ' + semSug.length + ' sem sugerido (mantidas)</span>' : '')
+            + (ignPre.length ? '<span style="background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.22);color:#94a3b8;border-radius:8px;padding:4px 10px">ℹ ' + ignPre.length + ' ignorada' + (ignPre.length !== 1 ? 's' : '') + '</span>' : '')
+          + '</div>'
+          + manualChkHtml
+        + '</div>'
+        + '<div style="overflow-y:auto;flex:1;min-height:120px;max-height:46vh;padding:4px 12px">' + listaHtml + '</div>'
+        + '<div style="padding:14px 20px;border-top:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:flex-end;gap:10px;background:rgba(0,0,0,.2)">'
+          + '<button type="button" id="btn-baixa-sug-cancel" style="background:transparent;border:1px solid rgba(255,255,255,.2);border-radius:9px;color:#cbd5e1;font-family:var(--font);font-size:12.5px;font-weight:600;padding:8px 18px;cursor:pointer">Cancelar</button>'
+          + '<button type="button" id="btn-baixa-sug-go"' + (!ativos.length ? ' disabled' : '') + ' style="background:linear-gradient(135deg,#0891b2,#10b981);border:none;border-radius:9px;color:#fff;font-family:var(--font);font-size:12.5px;font-weight:800;padding:9px 20px;cursor:' + (!ativos.length ? 'not-allowed;opacity:.45' : 'pointer') + '">⚡ Confirmar e Baixar (' + ativos.length + ')</button>'
+        + '</div>';
+
+      box.querySelector('#btn-baixa-sug-x').onclick = function(){ fechar(null); };
+      box.querySelector('#btn-baixa-sug-cancel').onclick = function(){ fechar(null); };
+      box.querySelector('#btn-baixa-sug-go').onclick = function(){ fechar({ plano: ativos }); };
+      var chk = box.querySelector('#chk-baixa-sug-manuais');
+      if (chk) {
+        chk.onchange = function(){ incluirManuais = !!chk.checked; renderModal(); };
+      }
+    }
+
+    renderModal();
+    document.body.appendChild(ov);
+  });
+}
+
+window.pararBaixaTodasSugeridas = function(){
+  if (window._labBaixaLoteEstado && window._labBaixaLoteEstado.global) {
+    window._labBaixaLoteEstado.cancelarSolicitado = true;
+    _baixaRerenderPanels();
+  }
+};
+
+window.baixarTodasPecasSugeridas = async function(panelId){
+  if (!currentUser || !currentUser.isAdmin) return;
+
+  if (!window._db || typeof _supa === 'undefined') {
+    window._labPopup('Supabase desconectado', 'Recarregue a página e tente novamente.', 'erro');
+    return;
+  }
+
+  if (
+    window._labBaixaLoteConfirmando ||
+    window._labBaixaLoteEstado ||
+    window._labPietroRpcEmAndamento ||
+    (window._labBipesEmAndamento && window._labBipesEmAndamento.size > 0)
+  ) {
+    window._labPopup(
+      'Baixa em andamento',
+      'Já existe uma baixa sendo processada no sistema do Pietro.<br><br>Aguarde ela terminar antes de iniciar outra.',
+      'aviso',
+      2500
+    );
+    return;
+  }
+
+  // Respeita busca ativa no painel
+  var q = '';
+  if (panelId === 'pecas-a-solicitacoes-panel') {
+    q = (document.getElementById('pecas-a-search')?.value || '').toUpperCase().trim();
+  } else {
+    q = (document.getElementById('pecas-search')?.value || '').toUpperCase().trim();
+  }
+
+  var todas = Object.entries(_solicitacoesPecas || {});
+  var vistos = new Set();
+  var pendentes = todas
+    .filter(function(e){
+      var id = e[0], p = e[1];
+      if (!p || p.lida || p.cancelada || p.removida) return false;
+      if (typeof window._isSolicitacaoTriagem === 'function' && window._isSolicitacaoTriagem(p)) return false;
+      if (q && !(p.selb || '').toUpperCase().includes(q) && !(p.nome || '').toUpperCase().includes(q)) return false;
+      if (vistos.has(id)) return false;
+      vistos.add(id);
+      return true;
+    })
+    .sort(function(a, b){ return (a[1].ts || 0) - (b[1].ts || 0); });
+
+  if (!pendentes.length) {
+    window._labPopup('Nenhuma solicitação pendente', 'Não há peças pendentes exibidas no painel para baixar.', 'aviso', 2500);
+    return;
+  }
+
+  // Monta mapa de bolsões manuais (Aguardando saldo estoque / Pedido feito)
+  var manualBolsaoMap = {};
+  (window._BOLSOES_PECAS || []).forEach(function(b){
+    if (b && b.manual) manualBolsaoMap[b.key] = b.label || b.key;
+  });
+
+  // Snapshot ANTES de iniciar qualquer RPC
+  var candidatos = [];
+  var semSugestao = [];
+  var ignoradasPre = [];
+
+  for (var idx = 0; idx < pendentes.length; idx++) {
+    var id = pendentes[idx][0];
+    var p  = pendentes[idx][1];
+    var qtd = Math.max(1, parseInt(p.quantidade, 10) || 1);
+    var pecaNome = p.peca || '—';
+    var selbItem = String(p.selb || 'SN').trim();
+
+    if (p._supabaseBaixa) {
+      ignoradasPre.push({
+        id: id, selb: selbItem, peca: pecaNome, qtd: qtd,
+        motivo: p._supabaseBaixa.ok ? 'Já baixada anteriormente' : 'Já tentada anteriormente com erro'
+      });
+      continue;
+    }
+
+    var refTsPre = Number(p.entregueTs || p.ts || 0);
+    if (refTsPre && refTsPre < (window._labBootTs - _LAB_HIST_MS)) {
+      ignoradasPre.push({
+        id: id, selb: selbItem, peca: pecaNome, qtd: qtd,
+        motivo: 'Solicitação histórica (> 10 dias)'
+      });
+      continue;
+    }
+
+    var top2 = _baixaExtrairSugestoesTop2(p);
+    if (!top2 || !top2.cod1) {
+      semSugestao.push({ id: id, selb: selbItem, peca: pecaNome, qtd: qtd, obs: p.obs || '' });
+      continue;
+    }
+
+    var gk = (p.selb || 'SN') + '_' + (p.uid || '');
+    var lockedBolsao = (window._bolsaoLocks && typeof window._bolsaoLocks[gk] === 'string') ? window._bolsaoLocks[gk] : '';
+    var isManualBolsao = !!(lockedBolsao && manualBolsaoMap[lockedBolsao]);
+
+    candidatos.push({
+      id: id,
+      groupKey: gk,
+      selb: selbItem,
+      peca: pecaNome,
+      qtd: qtd,
+      obs: p.obs || '',
+      setor: p.setor || '',
+      cod1: top2.cod1,
+      ocorr1: top2.ocorr1,
+      cod2: top2.cod2,
+      ocorr2: top2.ocorr2,
+      isManualBolsao: isManualBolsao,
+      bolsaoLabel: isManualBolsao ? manualBolsaoMap[lockedBolsao] : ''
+    });
+  }
+
+  if (!candidatos.length) {
+    var msgVazio = 'Nenhuma peça pendente possui código sugerido ★ (90 dias) disponível para baixa automática.';
+    if (semSugestao.length) {
+      msgVazio += '<br><br><b>Mantidas sem código sugerido:</b> ' + semSugestao.length + ' peça(s).';
+    }
+    if (ignoradasPre.length) {
+      msgVazio += '<br><b>Ignoradas (&gt;10d / já processadas):</b> ' + ignoradasPre.length + ' peça(s).';
+    }
+    window._labPopup('Nenhuma peça com código sugerido', msgVazio, 'aviso', 0);
+    return;
+  }
+
+  // Modal de confirmação detalhado
+  var escolha = null;
+  window._labBaixaLoteConfirmando = true;
+  try {
+    escolha = await _baixaAbrirModalConfirmarSugeridas({
+      candidatos: candidatos,
+      semSugestao: semSugestao,
+      ignoradasPre: ignoradasPre
+    });
+  } finally {
+    window._labBaixaLoteConfirmando = false;
+  }
+
+  if (!escolha || !Array.isArray(escolha.plano) || !escolha.plano.length) return;
+  var plano = escolha.plano;
+
+  // Re-checa travas sincronamente após confirmação
+  if (
+    window._labBaixaLoteEstado ||
+    window._labPietroRpcEmAndamento ||
+    (window._labBipesEmAndamento && window._labBipesEmAndamento.size > 0)
+  ) {
+    window._labPopup('Baixa em andamento', 'Outra baixa iniciou neste instante. Aguarde concluir.', 'aviso', 2500);
+    return;
+  }
+
+  var batchIds = new Set();
+  plano.forEach(function(it){
+    batchIds.add(it.id);
+    window._labBipesEmAndamento.add(it.id);
+  });
+
+  window._labBaixaLoteEstado = {
+    global: true,
+    groupKey: null,
+    selb: '',
+    atual: 0,
+    total: plano.length,
+    itemAtualId: null,
+    pecaAtual: '',
+    tentativaLabel: '',
+    ok1: 0,
+    ok2: 0,
+    mantidas: 0,
+    cancelarSolicitado: false,
+    ids: batchIds,
+    startedAt: Date.now()
+  };
+
+  _baixaRerenderPanels();
+
+  var sucessos1 = [];
+  var sucessos2 = [];
+  var mantidas = [];
+  var ignoradas = ignoradasPre.slice();
+  var interrompidas = 0;
+  var cfg = _baixaPietroCfg();
+
+  function _pausaSegura(ms){
+    return new Promise(function(resolve){ setTimeout(resolve, ms); });
+  }
+
+  async function _gravarSucessoLabTech(item, recAtual, codigoUsado, payload, resposta, tentativaNum, erroPrimeiro){
+    var nowTs = Date.now();
+    var baixaObj = {
+      ok: true,
+      ts: nowTs,
+      payload: payload,
+      resposta: resposta || null,
+      lote: true,
+      loteSugeridos: true,
+      tentativaSugerido: tentativaNum
+    };
+    if (tentativaNum === 2) {
+      baixaObj.primeiroCodigoFalhou = item.cod1;
+      baixaObj.primeiroErro = erroPrimeiro || '';
+    }
+    var rawFinal = Object.assign({}, _solicitacoesPecas[item.id] || {}, recAtual || {}, {
+      lida: true,
+      entregueTs: nowTs,
+      codigoBipe: codigoUsado,
+      _supabaseBaixa: baixaObj
+    });
+
+    var avisoDb = false;
+    try {
+      var up1 = await _supa.from('solicitacoes_pecas').update({ lida: true, raw: rawFinal }).eq('id', item.id);
+      if (up1 && up1.error) {
+        console.warn('[LabTech][BaixaSugeridos] Retry update LabTech:', up1.error);
+        await _pausaSegura(300);
+        var up2 = await _supa.from('solicitacoes_pecas').update({ lida: true, raw: rawFinal }).eq('id', item.id);
+        if (up2 && up2.error) avisoDb = true;
+      }
+    } catch (eDb) {
+      console.warn('[LabTech][BaixaSugeridos] Erro ao atualizar LabTech:', eDb);
+      avisoDb = true;
+    }
+
+    window._refreshSolicitacoesPecasUI(item.id, {
+      lida: true,
+      entregueTs: nowTs,
+      codigoBipe: codigoUsado,
+      _supabaseBaixa: baixaObj
+    });
+    return avisoDb;
+  }
+
+  try {
+    for (var i = 0; i < plano.length; i++) {
+      if (window._labBaixaLoteEstado.cancelarSolicitado) {
+        interrompidas = plano.length - i;
+        break;
+      }
+
+      var item = plano[i];
+      window._labBaixaLoteEstado.atual = i + 1;
+      window._labBaixaLoteEstado.groupKey = item.groupKey;
+      window._labBaixaLoteEstado.selb = item.selb;
+      window._labBaixaLoteEstado.itemAtualId = item.id;
+      window._labBaixaLoteEstado.pecaAtual = item.peca;
+      window._labBaixaLoteEstado.tentativaLabel = '1º cód: ' + item.cod1;
+      _baixaRerenderPanels();
+
+      // 1. Revalida estado real no Supabase do LabTech antes de chamar o Pietro
+      var recAtual = null;
+      var spRecTs = 0;
+      var spRecLida = false;
+      try {
+        var spRes = await _supa.from('solicitacoes_pecas').select('lida, raw, ts').eq('id', item.id).single();
+        if (spRes.error || !spRes.data) {
+          throw (spRes.error || new Error('Registro não encontrado no banco.'));
+        }
+        spRecTs = Number(spRes.data.ts || 0);
+        spRecLida = spRes.data.lida === true;
+        recAtual = (spRes.data.raw && typeof spRes.data.raw === 'object') ? spRes.data.raw : (_solicitacoesPecas[item.id] || {});
+      } catch (eRead) {
+        mantidas.push({
+          selb: item.selb, peca: item.peca, qtd: item.qtd, cod1: item.cod1, cod2: item.cod2,
+          motivo: 'Falha ao ler solicitação no LabTech: ' + String((eRead && eRead.message) || eRead)
+        });
+        window._labBaixaLoteEstado.mantidas = mantidas.length;
+        if (i < plano.length - 1) await _pausaSegura(250);
+        continue;
+      }
+
+      if (recAtual._supabaseBaixa) {
+        ignoradas.push({
+          selb: item.selb, peca: item.peca, qtd: item.qtd,
+          motivo: recAtual._supabaseBaixa.ok ? 'Já baixada anteriormente no Pietro' : 'Já tentada anteriormente com erro'
+        });
+        if (i < plano.length - 1) await _pausaSegura(120);
+        continue;
+      }
+
+      if (spRecLida || recAtual.lida === true || recAtual.cancelada || recAtual.removida) {
+        if (_solicitacoesPecas[item.id]) _solicitacoesPecas[item.id].lida = true;
+        ignoradas.push({
+          selb: item.selb, peca: item.peca, qtd: item.qtd,
+          motivo: 'Já entregue ou removida em outra sessão'
+        });
+        if (i < plano.length - 1) await _pausaSegura(120);
+        continue;
+      }
+
+      var refTs = Number(recAtual.entregueTs || recAtual.ts || spRecTs || 0);
+      if (refTs && refTs < (window._labBootTs - _LAB_HIST_MS)) {
+        ignoradas.push({
+          selb: item.selb, peca: item.peca, qtd: item.qtd,
+          motivo: 'Solicitação histórica (> 10 dias)'
+        });
+        if (i < plano.length - 1) await _pausaSegura(120);
+        continue;
+      }
+
+      var qtyFinal = Math.max(1, parseInt(recAtual.quantidade, 10) || item.qtd || 1);
+      var selbFinal = String(recAtual.selb || item.selb || '').trim().toUpperCase();
+      var setorFinal = _baixaNormalizarSetor(recAtual.setor || item.setor);
+
+      // 2. Tentativa 1: 1º código sugerido mais usado
+      var payload1 = { p_code: item.cod1, p_qty: qtyFinal, p_selb: selbFinal, p_setor: setorFinal };
+      console.log('[LabTech][BaixaSugeridos ' + (i + 1) + '/' + plano.length + '] 1º código:', payload1);
+      var r1 = await _baixaChamarPietroRpc(cfg, payload1);
+
+      if (r1.ok) {
+        var avisoDb1 = await _gravarSucessoLabTech(item, recAtual, item.cod1, payload1, r1.data, 1, '');
+        sucessos1.push({ selb: item.selb, peca: item.peca, qtd: qtyFinal, codigo: item.cod1, avisoDb: avisoDb1 });
+        window._labBaixaLoteEstado.ok1 = sucessos1.length;
+      } else if (r1.netError) {
+        // Falha de rede — não tenta 2º código às cegas, mantém pendente
+        mantidas.push({
+          selb: item.selb, peca: item.peca, qtd: qtyFinal, cod1: item.cod1, cod2: item.cod2,
+          motivo: '1º (' + item.cod1 + '): ' + r1.errMsg
+        });
+        window._labBaixaLoteEstado.mantidas = mantidas.length;
+      } else if (!item.cod2) {
+        // 1º falhou e não há 2º código sugerido → mantém pendente
+        console.log('[LabTech][BaixaSugeridos] 1º código falhou e sem 2º sugerido, mantendo:', item.selb, item.peca, r1.errMsg);
+        mantidas.push({
+          selb: item.selb, peca: item.peca, qtd: qtyFinal, cod1: item.cod1, cod2: '',
+          motivo: '1º (' + item.cod1 + '): ' + r1.errMsg + ' · Sem 2º código sugerido (mantida)'
+        });
+        window._labBaixaLoteEstado.mantidas = mantidas.length;
+      } else {
+        // 3. Tentativa 2: 2º código sugerido mais usado
+        await _pausaSegura(200);
+        window._labBaixaLoteEstado.tentativaLabel = '🔁 2º cód: ' + item.cod2;
+        _baixaRerenderPanels();
+
+        var payload2 = { p_code: item.cod2, p_qty: qtyFinal, p_selb: selbFinal, p_setor: setorFinal };
+        console.log('[LabTech][BaixaSugeridos ' + (i + 1) + '/' + plano.length + '] 2º código (fallback):', payload2);
+        var r2 = await _baixaChamarPietroRpc(cfg, payload2);
+
+        if (r2.ok) {
+          var avisoDb2 = await _gravarSucessoLabTech(item, recAtual, item.cod2, payload2, r2.data, 2, r1.errMsg);
+          sucessos2.push({
+            selb: item.selb, peca: item.peca, qtd: qtyFinal,
+            codigo: item.cod2, primeiroCod: item.cod1, primeiroErro: r1.errMsg, avisoDb: avisoDb2
+          });
+          window._labBaixaLoteEstado.ok2 = sucessos2.length;
+        } else {
+          // Ambos falharam → mantém pendente
+          console.log('[LabTech][BaixaSugeridos] 1º e 2º códigos falharam, mantendo:', item.selb, item.peca, r1.errMsg, '|', r2.errMsg);
+          mantidas.push({
+            selb: item.selb, peca: item.peca, qtd: qtyFinal, cod1: item.cod1, cod2: item.cod2,
+            motivo: '1º (' + item.cod1 + '): ' + r1.errMsg + ' | 2º (' + item.cod2 + '): ' + r2.errMsg
+          });
+          window._labBaixaLoteEstado.mantidas = mantidas.length;
+        }
+      }
+
+      if (i < plano.length - 1) {
+        await _pausaSegura(250);
+      }
+    }
+  } finally {
+    window._labPietroRpcEmAndamento = false;
+    batchIds.forEach(function(bid){ window._labBipesEmAndamento.delete(bid); });
+    window._labBaixaLoteEstado = null;
+    _baixaRerenderPanels();
+    if (typeof atualizarNotifPecasAdmin === 'function') atualizarNotifPecasAdmin();
+    if (typeof atualizarBadgeTopbarPecas === 'function') atualizarBadgeTopbarPecas();
+  }
+
+  // 4. Resumo final completo
+  var totalOk = sucessos1.length + sucessos2.length;
+  var temAvisoDb = sucessos1.some(function(x){ return x.avisoDb; }) || sucessos2.some(function(x){ return x.avisoDb; });
+  var tudoOk = (totalOk > 0 && mantidas.length === 0 && interrompidas === 0 && !temAvisoDb);
+  var tipo = tudoOk ? 'ok' : (totalOk > 0 ? 'aviso' : 'erro');
+  var titulo = interrompidas > 0
+    ? 'Baixa Interrompida — Confira o Resumo'
+    : (tudoOk ? 'Baixa de Sugeridos Concluída!' : (totalOk > 0 ? 'Baixa Parcial — Confira o Resumo' : 'Nenhuma Peça Baixada'));
+
+  var blocos = [];
+  blocos.push(
+    '<div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;font-size:11.5px;font-weight:700">'
+    + '<span style="background:rgba(74,222,128,.12);border:1px solid rgba(74,222,128,.35);color:#4ade80;border-radius:8px;padding:3px 9px">✅ 1º cód: ' + sucessos1.length + '</span>'
+    + '<span style="background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.35);color:#38bdf8;border-radius:8px;padding:3px 9px">🔁 2º cód: ' + sucessos2.length + '</span>'
+    + '<span style="background:rgba(245,166,35,.12);border:1px solid rgba(245,166,35,.35);color:#fbbf24;border-radius:8px;padding:3px 9px">⏸ Mantidas: ' + mantidas.length + '</span>'
+    + (interrompidas > 0 ? '<span style="background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.35);color:#fca5a5;border-radius:8px;padding:3px 9px">⏹ Não executadas: ' + interrompidas + '</span>' : '')
+    + '</div>'
+  );
+
+  if (sucessos1.length) {
+    blocos.push(
+      '<div style="text-align:left;background:rgba(74,222,128,.08);border:1px solid rgba(74,222,128,.3);border-radius:10px;padding:10px 12px;margin-bottom:10px">'
+      + '<div style="font-weight:800;color:#4ade80;margin-bottom:5px">✅ Baixadas no 1º código (' + sucessos1.length + ')</div>'
+      + sucessos1.map(function(s){
+          return '<div style="font-size:11.5px;color:#e2e8f0;margin-top:3px">• <b style="color:#ff8533;font-family:var(--mono)">' + _baixaEscHtml(s.selb) + '</b> — <b>' + _baixaEscHtml(s.peca) + '</b>'
+            + (s.qtd > 1 ? ' <span style="color:#fbbf24">x' + s.qtd + '</span>' : '')
+            + ' · <code style="color:#4ade80">' + _baixaEscHtml(s.codigo) + '</code>'
+            + (s.avisoDb ? ' <span style="color:#fbbf24">(⚠ baixou no Pietro, falhou ao gravar status no LabTech)</span>' : '')
+            + '</div>';
+        }).join('')
+      + '</div>'
+    );
+  }
+
+  if (sucessos2.length) {
+    blocos.push(
+      '<div style="text-align:left;background:rgba(56,189,248,.09);border:1px solid rgba(56,189,248,.35);border-radius:10px;padding:10px 12px;margin-bottom:10px">'
+      + '<div style="font-weight:800;color:#38bdf8;margin-bottom:5px">🔁 Baixadas no 2º código mais usado (' + sucessos2.length + ')</div>'
+      + sucessos2.map(function(s){
+          return '<div style="font-size:11.5px;color:#e2e8f0;margin-top:4px">• <b style="color:#ff8533;font-family:var(--mono)">' + _baixaEscHtml(s.selb) + '</b> — <b>' + _baixaEscHtml(s.peca) + '</b>'
+            + (s.qtd > 1 ? ' <span style="color:#fbbf24">x' + s.qtd + '</span>' : '')
+            + ' · <code style="color:#38bdf8">' + _baixaEscHtml(s.codigo) + '</code>'
+            + '<div style="font-size:10.5px;color:#94a3b8;margin-left:10px">1º código (' + _baixaEscHtml(s.primeiroCod) + ') falhou: ' + _baixaEscHtml(s.primeiroErro) + '</div>'
+            + (s.avisoDb ? '<div style="color:#fbbf24;font-size:10.5px;margin-left:10px">⚠ baixou no Pietro, falhou ao gravar status no LabTech</div>' : '')
+            + '</div>';
+        }).join('')
+      + '</div>'
+    );
+  }
+
+  if (mantidas.length) {
+    blocos.push(
+      '<div style="text-align:left;background:rgba(248,113,113,.09);border:1px solid rgba(248,113,113,.35);border-radius:10px;padding:10px 12px;margin-bottom:10px">'
+      + '<div style="font-weight:800;color:#f87171;margin-bottom:5px">⏸ Mantidas pendentes (' + mantidas.length + ')</div>'
+      + mantidas.map(function(m){
+          return '<div style="font-size:11.5px;color:#fecaca;margin-top:4px">• <b style="color:#ff8533;font-family:var(--mono)">' + _baixaEscHtml(m.selb) + '</b> — <b>' + _baixaEscHtml(m.peca) + '</b>'
+            + (m.qtd > 1 ? ' x' + m.qtd : '')
+            + '<div style="color:#fca5a5;font-size:10.5px;margin-left:10px">' + _baixaEscHtml(m.motivo) + '</div></div>';
+        }).join('')
+      + '</div>'
+    );
+  }
+
+  if (semSugestao.length) {
+    blocos.push(
+      '<div style="text-align:left;background:rgba(245,166,35,.08);border:1px solid rgba(245,166,35,.32);border-radius:10px;padding:10px 12px;margin-bottom:10px">'
+      + '<div style="font-weight:800;color:#fbbf24">⚠️ Sem código sugerido — mantidas intactas: ' + semSugestao.length + ' peça(s)</div>'
+      + '</div>'
+    );
+  }
+
+  if (ignoradas.length) {
+    blocos.push(
+      '<div style="text-align:left;background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.28);border-radius:10px;padding:10px 12px">'
+      + '<div style="font-weight:800;color:#cbd5e1;margin-bottom:4px">ℹ️ Ignoradas (' + ignoradas.length + ')</div>'
+      + ignoradas.map(function(g){
+          return '<div style="font-size:11px;color:#cbd5e1;margin-top:2px">• <b>' + _baixaEscHtml(g.selb || '—') + '</b> — ' + _baixaEscHtml(g.peca) + ' (' + _baixaEscHtml(g.motivo) + ')</div>';
+        }).join('')
+      + '</div>'
+    );
+  }
+
+  window._labPopup(titulo, blocos.join(''), tipo, 0);
 };
 
 // ── 4. Mantém entregarPeca original como alias (usado em outros lugares) ──────
@@ -38028,15 +40326,17 @@ async function imprimirEtiquetaPersonalizada(forcarNavegador){
         const _pcpPatch = checked
           ? { etiqueta_impressa: true, etiqueta_impressa_ts: Date.now(), etiqueta_impressa_by: currentUser.name || null }
           : { etiqueta_impressa: false, etiqueta_impressa_ts: null, etiqueta_revertida_ts: Date.now(), etiqueta_revertida_by: currentUser.name || null };
-        const _pcpRaw = { ...(_qualRegistros[regId]||{}), ..._pcpPatch };
+        const _pcpBase = (typeof _qualGetReg === 'function' ? _qualGetReg(regId) : _qualRegistros[regId]) || {};
+        const _pcpRaw = { ..._pcpBase, ..._pcpPatch };
         const { error: _pcpErr } = await _supaAuthed().from('qualidade_registros').update({ raw: _pcpRaw }).eq('id', regId);
         if(_pcpErr) throw _pcpErr;
-        _qualRegistros[regId] = _pcpRaw; // sincroniza cache local pra refletir na tela sem precisar atualizar a página
+        if (typeof _qualSyncRegLocal === 'function') _qualSyncRegLocal(regId, _pcpRaw);
+        else _qualRegistros[regId] = _pcpRaw; // sincroniza cache local pra refletir na tela sem precisar atualizar a página
 
         // ── FluxoLAB: SELB sai de TODOS os bolsões quando marcado como concluído/liberado ──
         if (checked) {
           try {
-            const reg = _qualRegistros[regId] || null;
+            const reg = (typeof _qualGetReg === 'function' ? _qualGetReg(regId) : _qualRegistros[regId]) || null;
             if (reg && reg.selb) {
               const selb = String(reg.selb).toUpperCase().trim();
               const bolsaoAnterior = (typeof _fmovGetBolsaoAtual === 'function') ? _fmovGetBolsaoAtual(selb) : 'LIBERADAS';

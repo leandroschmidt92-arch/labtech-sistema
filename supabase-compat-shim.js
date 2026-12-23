@@ -1595,6 +1595,17 @@ function createSupabaseCompatShim(supa) {
     return { data: blob, removidos };
   }
 
+  async function fluxolabClearAll() {
+    const { error } = await supa.from('fluxolab_state').upsert(
+      { key: 'fluxolab', data: {}, updated_at: new Date().toISOString() },
+      { onConflict: 'key' }
+    );
+    if (error) throw error;
+    _blobCacheSet('fluxolab', {}, { hasSub: true });
+    pubBlob('fluxolab', {});
+    return {};
+  }
+
   async function reloadBlob(blobKey) {
     const fresh = await blobLoad(blobKey || 'fluxolab', true);
     _blobCacheSet(blobKey || 'fluxolab', fresh, { hasSub: true });
@@ -1607,6 +1618,7 @@ function createSupabaseCompatShim(supa) {
     fluxolabMoveSelb,
     fluxolabRemoveSelbEverywhere,
     fluxolabDedupeSelbs,
+    fluxolabClearAll,
     reloadBlob,
     // Diagnóstico: quantos canais Realtime estão realmente abertos.
     _debugChannels() {
